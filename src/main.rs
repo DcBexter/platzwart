@@ -11,6 +11,7 @@ mod scan;
 #[cfg_attr(windows, path = "sys_windows.rs")]
 #[cfg_attr(not(windows), path = "sys_linux.rs")]
 mod sys;
+mod text;
 mod tree;
 mod treemap;
 mod update;

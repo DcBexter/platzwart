@@ -4,6 +4,7 @@ Gebraucht werden [Rust](https://rustup.rs) (die Version steht in `rust-toolchain
 
 ```
 cargo run            # starten
+cargo run --bin platzwart-cli   # im Terminal
 cargo test           # Tests
 cargo fmt
 cargo clippy --all-targets -- -D warnings

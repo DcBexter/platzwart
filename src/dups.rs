@@ -1,7 +1,8 @@
 //! Finds files with the same content: first by size, then by their beginning, at last by all of it.
 
-use crate::scan::{long_path, spinning};
+use crate::scan::long_path;
 use crate::tree::{JUNCTION, LINK, Tree};
+use crate::walk::spinning;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::io::Read;

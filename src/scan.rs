@@ -2,7 +2,7 @@
 
 pub use crate::sys::is_drive;
 use crate::tree::Tree;
-pub use crate::walk::{long_path, spinning};
+pub use crate::walk::long_path;
 #[cfg(windows)]
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};

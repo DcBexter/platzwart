@@ -81,6 +81,8 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           cp target/release/platzwart.exe dist/Platzwart.exe
+          cp target/release/platzwart-cli.exe dist/
+          dist/platzwart-cli.exe -n 3 "$(cygpath -w "$PWD/src")" | grep -F view.rs
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" .github/installer.iss
       - name: Installieren, starten, entfernen (Windows)
         if: runner.os == 'Windows'
@@ -121,10 +123,11 @@ jobs:
         timeout-minutes: 15
         run: |
           try() { docker run --rm -v "$PWD/dist:/p:ro" "$1" sh -exc "$2
+            platzwart-cli -n 3 /usr | grep -F share/
             xvfb-run -a platzwart --scan /usr/share --screenshot /tmp/start.png
             test -s /tmp/start.png
             $3
-            ! command -v platzwart"; }
+            ! command -v platzwart && ! command -v platzwart-cli"; }
           apt='export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -qy xvfb xauth /p/*.deb >/dev/null'
           try ubuntu:22.04 "$apt" 'apt-get remove -qy platzwart'
           try debian:12 "$apt" 'apt-get remove -qy platzwart'

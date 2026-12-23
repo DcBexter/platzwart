@@ -1,16 +1,26 @@
 [package]
 name = "platzwart"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/DcBexter/platzwart"
 description = "Zeigt, welche Dateien und Ordner am meisten Platz belegen"
+default-run = "platzwart"
+
+[[bin]]
+name = "platzwart-cli"
+path = "src/cli.rs"
+
+[[bin]]
+name = "platzwart"
+path = "src/main.rs"
 
 [dependencies]
 blake3 = "1.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = "0.38.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 rayon = "1.12"
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }

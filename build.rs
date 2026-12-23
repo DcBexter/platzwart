@@ -6,9 +6,9 @@ fn main() {
     {
         println!("cargo::rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         // these bring along others, which would still be looked for beside the program before `main`
-        println!("cargo::rustc-link-arg-bins=/DELAYLOAD:opengl32.dll");
-        println!("cargo::rustc-link-arg-bins=/DELAYLOAD:dxgi.dll");
-        println!("cargo::rustc-link-arg-bins=delayimp.lib");
+        println!("cargo::rustc-link-arg-bin=platzwart=/DELAYLOAD:opengl32.dll");
+        println!("cargo::rustc-link-arg-bin=platzwart=/DELAYLOAD:dxgi.dll");
+        println!("cargo::rustc-link-arg-bin=platzwart=delayimp.lib");
     }
 }
 

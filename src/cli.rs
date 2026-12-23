@@ -1,0 +1,397 @@
+//! Platzwart in the terminal: a short list that is printed once, or a view to walk through with the keys (`tui`).
+
+#[allow(dead_code)]
+mod clean;
+#[cfg(windows)]
+mod mft;
+mod scan;
+#[allow(dead_code)]
+#[cfg_attr(windows, path = "sys_windows.rs")]
+#[cfg_attr(not(windows), path = "sys_linux.rs")]
+mod sys;
+#[allow(dead_code)]
+mod text;
+#[allow(dead_code)]
+mod tree;
+mod tui;
+#[allow(dead_code)]
+#[cfg_attr(windows, path = "walk_windows.rs")]
+#[cfg_attr(not(windows), path = "walk_linux.rs")]
+mod walk;
+
+use rayon::prelude::*;
+use std::cmp::Reverse;
+use std::io::{self, IsTerminal, Write};
+use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+use text::{bytes, count, decimal, files, t};
+use tree::{DENIED, JUNCTION, Tree};
+
+#[derive(Debug, PartialEq)]
+struct Args {
+    path: Option<String>,
+    list: bool,
+    files: bool,
+    most: usize,
+}
+
+#[derive(Debug, PartialEq)]
+enum Asked {
+    Run(Args),
+    Help,
+    Version,
+}
+
+fn parse(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
+    let mut out = Args { path: None, list: false, files: false, most: 20 };
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        match &*a {
+            "-h" | "--help" => return Ok(Asked::Help),
+            "-V" | "--version" => return Ok(Asked::Version),
+            "-l" | "--list" => out.list = true,
+            "-f" | "--files" => out.files = true,
+            "-lf" | "-fl" => (out.list, out.files) = (true, true),
+            "-n" => {
+                let n = args.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0);
+                out.most = n.ok_or(t("Nach -n fehlt eine Zahl.", "-n needs a number."))?;
+            }
+            _ if a.starts_with('-') => return Err(format!("{} {a}", t("Unbekannt:", "Unknown:"))),
+            _ if out.path.is_some() => {
+                return Err(t("Nur ein Laufwerk oder Ordner auf einmal.", "Only one drive or folder at a time.").into());
+            }
+            _ => out.path = Some(a),
+        }
+    }
+    Ok(Asked::Run(out))
+}
+
+fn help() -> &'static str {
+    t(
+        "Zeigt, welche Dateien und Ordner am meisten Platz belegen.
+
+Aufruf: platzwart-cli [Optionen] [Laufwerk oder Ordner]
+
+  -l, --list     nur eine kurze Liste ausgeben, ohne Bedienung
+  -f, --files    die größten Dateien statt der Ordner
+  -n ZAHL        so viele Zeilen in der Liste (sonst 20)
+  -h, --help     diese Hilfe
+  -V, --version  Version
+
+Ohne Laufwerk oder Ordner erscheinen die Laufwerke zur Auswahl.
+Wird die Ausgabe umgeleitet, kommt immer die Liste.",
+        "Shows which files and folders take up the most space.
+
+Usage: platzwart-cli [options] [drive or folder]
+
+  -l, --list     only print a short list
+  -f, --files    the largest files instead of the folders
+  -n NUMBER      so many lines in the list (otherwise 20)
+  -h, --help     this help
+  -V, --version  version
+
+Without a drive or folder you choose from the drives.
+When the output is redirected, it is always the list.",
+    )
+}
+
+/// Names may hold anything, also what a terminal takes as a command or what turns the direction of writing.
+fn harmless(name: &str) -> String {
+    let bad = |c: char| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    name.chars().map(|c| if bad(c) { '\u{FFFD}' } else { c }).collect()
+}
+
+/// The filled and the empty part of a bar.
+fn bar(part: f64, width: usize) -> (String, String) {
+    let eighths = (part.clamp(0.0, 1.0) * width as f64 * 8.0).round() as usize;
+    let mut full = "█".repeat(eighths / 8);
+    full += ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"][eighths % 8];
+    (full, "░".repeat(width - eighths.div_ceil(8)))
+}
+
+fn part(n: u64, of: u64) -> f64 {
+    n as f64 / of.max(1) as f64
+}
+
+fn percent(part: f64) -> String {
+    format!("{} %", decimal(part * 100.0, 1))
+}
+
+/// The name as it stands in a list: folders end with the sign for it.
+fn entry_name(tree: &Tree, id: u32) -> String {
+    let n = tree.node(id);
+    let mut s = harmless(&tree.name(id));
+    if n.is_dir() && !s.ends_with(std::path::MAIN_SEPARATOR) {
+        s.push(std::path::MAIN_SEPARATOR);
+    }
+    if n.is(JUNCTION) {
+        s += " →";
+    }
+    if n.is(DENIED) {
+        s += t(" (kein Zugriff)", " (no access)");
+    }
+    s
+}
+
+/// Where an entry lies, seen from the root.
+fn folder_of(tree: &Tree, id: u32) -> String {
+    let path = tree.path_of(id);
+    let inside = path.strip_prefix(&tree.path).unwrap_or(&path).parent().unwrap_or(Path::new(""));
+    harmless(&inside.display().to_string())
+}
+
+/// The largest files whose names fit, how many fit in all, and what these take up.
+fn largest(tree: &Tree, query: &str, most: usize) -> (Vec<u32>, usize, u64) {
+    let q = text::Query::new(query);
+    let mut ids: Vec<u32> = tree.files().filter(|&i| q.fits(tree.name_bytes(i))).collect();
+    let (found, alloc) = (ids.len(), ids.par_iter().map(|&i| tree.node(i).alloc).sum());
+    let key = |&i: &u32| (Reverse((tree.node(i).alloc, tree.node(i).size)), i);
+    if found > most {
+        ids.select_nth_unstable_by_key(most, key);
+        ids.truncate(most);
+    }
+    ids.par_sort_unstable_by_key(key);
+    (ids, found, alloc)
+}
+
+/// "620.000 Dateien · 930,0 GB · 2,2 s"
+fn summary(tree: &Tree, id: u32, took: Duration) -> String {
+    let n = tree.node(id);
+    format!("{} · {} · {} s", files(n.files as u64), bytes(n.alloc), decimal(took.as_secs_f64(), 1))
+}
+
+/// What a scan ends with, and how long it took.
+type Read = (Result<(Tree, scan::Way), String>, Duration);
+
+/// Reads in a thread of its own.
+struct Scan {
+    path: String,
+    p: Arc<scan::Progress>,
+    since: Instant,
+    rx: mpsc::Receiver<Read>,
+    /// the folder of the tree that is read again
+    into: Option<u32>,
+}
+
+impl Scan {
+    fn start(path: String, into: Option<u32>) -> Scan {
+        let p = Arc::new(scan::Progress::default());
+        let (tx, rx) = mpsc::channel();
+        let (q, from, since) = (p.clone(), path.clone(), Instant::now());
+        std::thread::spawn(move || {
+            let r = scan::scan(&from, into.is_none() && sys::is_admin(), &q);
+            let _ = tx.send((r, since.elapsed()));
+        });
+        Scan { path, p, since, rx, into }
+    }
+
+    /// "120.000 Dateien · 88,1 GB"
+    fn so_far(&self) -> String {
+        format!("{} · {}", files(self.p.files.load(Relaxed) as u64), bytes(self.p.bytes.load(Relaxed)))
+    }
+}
+
+/// Where the list goes. Without colours it is plain text for other programs, also without bars.
+struct Out<W> {
+    to: W,
+    colors: bool,
+    bars: bool,
+}
+
+impl<W: Write> Out<W> {
+    fn paint(&self, code: &str, s: &str) -> String {
+        if self.colors && !s.is_empty() { format!("\x1b[{code}m{s}\x1b[0m") } else { s.into() }
+    }
+
+    /// Amount, share, bar and what it is; the name comes last, so that however long it is nothing slips.
+    fn row(&mut self, amount: &str, part: f64, bar_color: &str, name: &str, more: &str) -> io::Result<()> {
+        let bars = if self.bars {
+            let (full, rest) = bar(part, 20);
+            format!("{}{}  ", self.paint(bar_color, &full), self.paint("2", &rest))
+        } else {
+            String::new()
+        };
+        let more = if more.is_empty() { String::new() } else { format!("  {}", self.paint("2", more)) };
+        writeln!(self.to, "{amount:>10}  {:>7}  {bars}{name}{more}", percent(part))
+    }
+
+    fn drives(&mut self, all: &[scan::Drive]) -> io::Result<()> {
+        for d in all {
+            let used = d.total.saturating_sub(d.free);
+            let part = part(used, d.total);
+            let more = format!("{} {}  {}", bytes(d.free), t("frei", "free"), harmless(&d.label));
+            let name = self.paint("1", &harmless(&d.path));
+            self.row(&bytes(used), part, if part > 0.9 { "31" } else { "36" }, &name, more.trim_end())?;
+        }
+        Ok(())
+    }
+
+    fn tree(&mut self, tree: &Tree, took: Duration, by_file: bool, most: usize) -> io::Result<()> {
+        let root = tree.node(tree.root);
+        let (head, sum) = (self.paint("1", &harmless(&tree.path)), summary(tree, tree.root, took));
+        writeln!(self.to, "{head}  {}\n", self.paint("2", &sum))?;
+        let (ids, all) = if by_file {
+            let (ids, found, _) = largest(tree, "", most);
+            (ids, found)
+        } else {
+            let kids = tree.kids(tree.root);
+            (kids[..kids.len().min(most)].to_vec(), kids.len())
+        };
+        for &i in &ids {
+            let n = tree.node(i);
+            let name = entry_name(tree, i);
+            let name = if n.is_dir() { self.paint("1;34", &name) } else { name };
+            let folder = if by_file { folder_of(tree, i) } else { String::new() };
+            self.row(&bytes(n.alloc), part(n.alloc, root.alloc), "36", &name, &folder)?;
+        }
+        if all > ids.len() {
+            let rest = root.alloc.saturating_sub(ids.iter().map(|&i| tree.node(i).alloc).sum());
+            let more = format!("{} {}", count((all - ids.len()) as u64), t("weitere", "more"));
+            self.row(&bytes(rest), part(rest, root.alloc), "2", &self.paint("2", &more), "")?;
+        }
+        self.to.flush()
+    }
+}
+
+/// Waits for the scan and meanwhile shows on the error output, which nobody redirects by chance, how far it is.
+fn wait(s: &Scan) -> Result<(Tree, Duration), String> {
+    let show = io::stderr().is_terminal();
+    let mut shown = false;
+    loop {
+        match s.rx.recv_timeout(Duration::from_millis(100)) {
+            Err(mpsc::RecvTimeoutError::Timeout) if show => {
+                eprint!("\r\x1b[K{}", s.so_far());
+                shown = true;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            end => {
+                if shown {
+                    eprint!("\r\x1b[K");
+                }
+                let (r, took) = end.map_err(|e| e.to_string())?;
+                return r.map(|(tree, _)| (tree, took));
+            }
+        }
+    }
+}
+
+fn list(args: Args) -> Result<(), String> {
+    // Windows must be told that colours will come
+    #[cfg(windows)]
+    let ansi = ratatui::crossterm::ansi_support::supports_ansi();
+    #[cfg(not(windows))]
+    let ansi = std::env::var_os("TERM").is_some_and(|t| t != "dumb");
+    let bars = io::stdout().is_terminal();
+    let colors = bars && ansi && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    let mut out = Out { to: io::BufWriter::new(io::stdout().lock()), colors, bars };
+    let done = match args.path {
+        None => out.drives(&sys::drives()).and_then(|()| out.to.flush()),
+        Some(path) => {
+            let (tree, took) = wait(&Scan::start(path, None))?;
+            let done = out.tree(&tree, took, args.files, args.most);
+            // millions of entries need not be put away one by one when the program ends anyway
+            std::mem::forget(tree);
+            done
+        }
+    };
+    match done {
+        // `| head` has read enough
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        r => r.map_err(|e| e.to_string()),
+    }
+}
+
+fn run(mut args: Args) -> Result<(), String> {
+    if let Some(p) = &mut args.path {
+        *p = sys::tidy(p);
+        if !Path::new(p).is_dir() {
+            return Err(format!("{} {}", harmless(p), t("ist kein Ordner.", "is not a folder.")));
+        }
+    }
+    if args.list || !io::stdout().is_terminal() || !io::stdin().is_terminal() {
+        return list(args);
+    }
+    tui::run(args.path, args.files).map_err(|e| e.to_string())
+}
+
+fn main() {
+    #[cfg(windows)]
+    sys::only_system_libraries();
+    text::set_german(sys::german());
+    let (code, text) = match parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into())) {
+        Ok(Asked::Help) => (0, help().into()),
+        Ok(Asked::Version) => (0, concat!("platzwart-cli ", env!("CARGO_PKG_VERSION")).into()),
+        Ok(Asked::Run(args)) => match run(args) {
+            Ok(()) => (0, String::new()),
+            Err(e) => (1, e),
+        },
+        Err(e) => (2, format!("{e}\n\n{}", help())),
+    };
+    match code {
+        0 if text.is_empty() => {}
+        0 => _ = writeln!(io::stdout(), "{text}"),
+        _ => eprintln!("{text}"),
+    }
+    std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::tests::{TOP, sample};
+
+    #[test]
+    fn arguments() {
+        let ask = |s: &str| parse(s.split_whitespace().map(str::to_string));
+        let args = |path: Option<&str>, list, files, most| {
+            Ok(Asked::Run(Args { path: path.map(str::to_string), list, files, most }))
+        };
+        assert_eq!(ask(""), args(None, false, false, 20));
+        assert_eq!(ask("-l D: --files -n 5"), args(Some("D:"), true, true, 5));
+        assert_eq!(ask("-lf"), args(None, true, true, 20));
+        assert_eq!((ask("x --help"), ask("-V")), (Ok(Asked::Help), Ok(Asked::Version)));
+        for wrong in ["-n", "-n 0", "-n x", "--weg", "a b"] {
+            assert!(ask(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn bars_and_names() {
+        let whole = |p| {
+            let (a, b) = bar(p, 4);
+            a + &b
+        };
+        assert_eq!([whole(0.0), whole(0.5), whole(1.0), whole(7.0)], ["░░░░", "██░░", "████", "████"]);
+        assert_eq!((whole(0.03125), whole(f64::NAN).chars().count()), ("▏░░░".into(), 4));
+        assert_eq!(harmless("a\x1b[2J\nü\u{202E}"), "a\u{FFFD}[2J\u{FFFD}ü\u{FFFD}");
+    }
+
+    #[test]
+    fn the_list() {
+        let show = |by_file, most, on| {
+            let mut o = Out { to: Vec::new(), colors: on, bars: on };
+            o.tree(&sample(), Duration::from_millis(1234), by_file, most).unwrap();
+            String::from_utf8(o.to).unwrap()
+        };
+        let sign = std::path::MAIN_SEPARATOR;
+        let head = format!("{TOP}  3 Dateien · 35 B · 1,2 s\n\n");
+        assert_eq!(show(false, 9, false), format!("{head}      20 B   57,1 %  b.bin\n      15 B   42,9 %  a{sign}\n"));
+        let rest = "      20 B   57,1 %  b.bin\n      15 B   42,9 %  2 weitere\n";
+        assert_eq!(show(true, 1, false), format!("{head}{rest}"));
+        assert!(show(true, 9, true).contains(&format!("y.txt  \x1b[2ma{sign}sub\x1b[0m")));
+    }
+
+    #[test]
+    fn largest_files() {
+        let t = sample();
+        let names = |q: &str, most| {
+            let (ids, found, alloc) = largest(&t, q, most);
+            (ids.iter().map(|&i| t.name(i).into_owned()).collect::<Vec<_>>().join(" "), found, alloc)
+        };
+        assert_eq!(names("", 2), ("b.bin x.TXT".into(), 3, 35));
+        assert_eq!(names("*.txt", 9), ("x.TXT y.txt".into(), 2, 15));
+        assert_eq!(names("fehlt", 9), (String::new(), 0, 0));
+    }
+}

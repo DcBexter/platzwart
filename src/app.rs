@@ -1,6 +1,6 @@
 //! The state of the program and everything that happens when something is clicked. How it looks is in `view`.
 
-use crate::look::{self, bytes, count, t};
+use crate::look::{self, Query, bytes, freed_note, t};
 use crate::scan::{self, Drive, Progress, Way};
 use crate::sys;
 use crate::tree::{DIR, GONE, NONE, Tree};
@@ -1117,19 +1117,6 @@ impl App {
     }
 }
 
-fn freed_note(n: u64, freed: u64, for_good: bool) -> String {
-    let what = if for_good {
-        t("gelöscht", "deleted")
-    } else {
-        t(
-            "im Papierkorb. Der Platz wird frei, sobald er geleert ist",
-            "in the recycle bin. The space is free once you empty it",
-        )
-    };
-    let many = if n == 1 { String::new() } else { format!(" ({})", count(n)) };
-    format!("{}{many} {what}.", bytes(freed))
-}
-
 fn write_csv(tree: &Tree, mut out: impl std::io::Write) -> std::io::Result<()> {
     // Excel takes the semicolon in German and needs the mark at the start for umlauts
     let sep = t(";", ",");
@@ -1178,76 +1165,9 @@ fn sort_ids(tree: &Tree, ids: &mut [u32], s: Sort) {
     ids.par_sort_unstable_by(|&a, &b| compare(tree, a, b, s));
 }
 
-/// Words that must all be in the name, or a pattern with `*` and `?` for the whole name.
-struct Query {
-    words: Vec<String>,
-}
-
-impl Query {
-    fn new(q: &str) -> Query {
-        Query { words: q.to_lowercase().split_whitespace().map(str::to_string).collect() }
-    }
-
-    fn fits(&self, name: &[u8]) -> bool {
-        if self.words.is_empty() {
-            return true;
-        }
-        let name = if name.is_ascii() {
-            name.to_ascii_lowercase()
-        } else {
-            String::from_utf8_lossy(name).to_lowercase().into_bytes()
-        };
-        self.words.iter().all(|w| {
-            let w = w.as_bytes();
-            if w.contains(&b'*') || w.contains(&b'?') { like(&name, w) } else { name.windows(w.len()).any(|n| n == w) }
-        })
-    }
-}
-
-fn like(name: &[u8], pattern: &[u8]) -> bool {
-    let (mut n, mut p, mut star) = (0, 0, None);
-    while n < name.len() {
-        match pattern.get(p) {
-            Some(b'*') => {
-                star = Some((p, n));
-                p += 1;
-            }
-            Some(&c) if c == b'?' || c == name[n] => (n, p) = (n + 1, p + 1),
-            _ => match &mut star {
-                // the star takes one more
-                Some((at, from)) => {
-                    *from += 1;
-                    (p, n) = (*at + 1, *from);
-                }
-                None => return false,
-            },
-        }
-    }
-    pattern[p..].iter().all(|&c| c == b'*')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn search() {
-        let fits = |q: &str, n: &str| Query::new(q).fits(n.as_bytes());
-        for (q, n) in [
-            ("", "a"),
-            ("urlaub 2026", "Bilder 2026 Urlaub.zip"),
-            ("*.MP4", "film.mp4"),
-            ("ü", "MÜLL"),
-            ("a?c*", "abcdef"),
-            ("*a*b", "xaab"),
-            ("*", ""),
-        ] {
-            assert!(fits(q, n), "{q} {n}");
-        }
-        for (q, n) in [("urlaub 2025", "Urlaub 2026"), ("*.mp4", "film.mp4.txt"), ("a?c", "ac"), ("zu lang", "z")] {
-            assert!(!fits(q, n), "{q} {n}");
-        }
-    }
 
     #[test]
     fn list_as_csv() {
