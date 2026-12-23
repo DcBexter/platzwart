@@ -97,6 +97,7 @@ pub enum Act {
     Export,
     FindDups,
     StopDups,
+    StopDelete,
     MarkSpare,
     LookForUpdate,
     Versions,
@@ -610,8 +611,7 @@ impl App {
     /// The chosen entries without those that lie in another chosen one.
     pub fn chosen(&self) -> Vec<u32> {
         let Some(tree) = &self.tree else { return Vec::new() };
-        let inner = |&i: &u32| tree.above(i).iter().any(|a| self.sel.contains(a));
-        self.sel.iter().copied().filter(|i| !inner(i)).collect()
+        self.sel.iter().copied().filter(|&i| !tree.up(i).skip(1).any(|a| self.sel.contains(&a))).collect()
     }
 
     fn cur_path(&self) -> Option<PathBuf> {
@@ -657,17 +657,14 @@ impl App {
         let Some(tree) = &mut self.tree else { return };
         let tree = Arc::make_mut(tree);
         // the row that moves up takes the place of the deleted one
-        let next = self
-            .rows
-            .iter()
-            .skip_while(|r| r.0 != self.cur)
-            .map(|r| r.0)
-            .find(|&i| !done.iter().any(|d| tree.within(i, d.id)));
-        let (mut n, mut freed, mut bad, mut again) = (0u64, 0, Vec::new(), None);
+        let ids: HashSet<u32> = done.iter().map(|d| d.id).collect();
+        let below = self.rows.iter().map(|r| r.0).skip_while(|&i| i != self.cur);
+        let next = below.into_iter().find(|&i| !tree.up(i).any(|a| ids.contains(&a)));
+        let (mut gone, mut freed, mut bad, mut again) = (Vec::new(), 0, Vec::new(), None);
         for d in done {
             if d.gone {
-                (n, freed) = (n + 1, freed + tree.node(d.id).alloc);
-                tree.remove(d.id);
+                freed += tree.node(d.id).alloc;
+                gone.push(d.id);
             } else {
                 bad.push(format!("{}: {}", d.path.display(), d.error.unwrap_or_default()));
                 if tree.node(d.id).is_dir() {
@@ -675,13 +672,14 @@ impl App {
                 }
             }
         }
+        tree.remove(&gone);
         self.sel.clear();
         self.changed(ctx);
         if let Some(i) = next.filter(|_| self.tab == Tab::Folders) {
             self.pick(i, Modifiers::NONE);
         }
-        if n > 0 {
-            self.note = freed_note(n, freed, for_good);
+        if !gone.is_empty() {
+            self.note = freed_note(gone.len() as u64, freed, for_good);
         }
         // some of the folder may be gone all the same
         if let Some((id, path)) = again {
@@ -924,6 +922,8 @@ impl App {
 
     fn one(&mut self, ctx: &egui::Context, a: Act) {
         match a {
+            // what is being deleted belongs to this tree, and a new start would break it off in the middle
+            Act::Scan(_) | Act::PickFolder | Act::Home | Act::Admin if self.job.is_some() => {}
             Act::Scan(p) => self.begin(ctx, p),
             Act::PickFolder => {
                 if let Some(p) =
@@ -974,6 +974,11 @@ impl App {
             Act::Export => self.export_csv(ctx),
             Act::FindDups => self.find_dups(ctx),
             Act::StopDups => self.stop_dups(),
+            Act::StopDelete => {
+                if let Some(j) = &self.job {
+                    j.stop.store(true, Relaxed);
+                }
+            }
             Act::MarkSpare => self.mark_spare(),
             Act::LookForUpdate => self.look_for_update(ctx, true),
             Act::Versions => self.on_net(ctx, || Net::Versions(update::versions())),
@@ -1022,7 +1027,7 @@ impl App {
     fn find_dups(&mut self, ctx: &egui::Context) {
         let Some(tree) = &self.tree else { return };
         let ctx = ctx.clone();
-        self.dups = Some(dups::start(tree, self.set.dup_least, move || ctx.request_repaint()));
+        self.dups = Some(dups::start(tree.clone(), self.set.dup_least, move || ctx.request_repaint()));
         self.groups = None;
         self.save();
     }
@@ -1090,8 +1095,8 @@ impl App {
             frame,
             free,
         };
-        let map = treemap::draw(tree, self.tiles.root, w, h, &look);
-        let image = egui::ColorImage::new([w, h], map.pixels.clone());
+        let mut map = treemap::draw(tree, self.tiles.root, w, h, &look);
+        let image = egui::ColorImage::new([w, h], std::mem::take(&mut map.pixels));
         match &mut self.tiles.tex {
             Some(t) => t.set(image, egui::TextureOptions::NEAREST),
             none => *none = Some(ctx.load_texture("tiles", image, egui::TextureOptions::NEAREST)),
@@ -1117,7 +1122,7 @@ fn freed_note(n: u64, freed: u64, for_good: bool) -> String {
         t("gelöscht", "deleted")
     } else {
         t(
-            "im Papierkorb. Der Platz wird frei, wenn du ihn leerst",
+            "im Papierkorb. Der Platz wird frei, sobald er geleert ist",
             "in the recycle bin. The space is free once you empty it",
         )
     };
@@ -1345,6 +1350,14 @@ mod tests {
         app.acts.push(Act::MarkSpare);
         frame(&mut app, vec![]);
         assert_eq!(app.sel.len(), 1);
+        // while something is being deleted, its tree stays
+        let (tx, rx) = mpsc::channel();
+        app.job = Some(clean::Job { rx, at: Default::default(), stop: Default::default(), count: 1, for_good: true });
+        app.acts.extend([Act::Home, Act::Scan(dir.display().to_string()), Act::StopDelete]);
+        frame(&mut app, vec![]);
+        assert!(app.tree.is_some() && app.scan.is_none() && app.job.as_ref().unwrap().stop.load(Relaxed));
+        tx.send(Vec::new()).unwrap();
+        until(&mut app, &|a| a.job.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

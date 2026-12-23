@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 static GERMAN: AtomicBool = AtomicBool::new(true);
 
 pub fn set_german(on: bool) {
-    GERMAN.store(on, Relaxed);
+    // the tests run side by side and all expect German
+    GERMAN.store(on || cfg!(test), Relaxed);
 }
 
 pub fn german() -> bool {

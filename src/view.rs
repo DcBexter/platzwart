@@ -127,19 +127,19 @@ impl App {
 
     fn file_menu(&mut self, ui: &mut Ui, loaded: bool) {
         let acts = &mut self.acts;
+        let idle = self.job.is_none();
         for d in &self.drives {
-            if ui.button(format!("{} {}", t("Einlesen:", "Read:"), drive_name(d))).clicked() {
-                acts.push(Act::Scan(d.path.clone()));
-            }
+            let name = format!("{} {}", t("Einlesen:", "Read:"), drive_name(d));
+            item(ui, acts, idle, &name, "", || Act::Scan(d.path.clone()));
         }
-        item(ui, acts, true, t("Ordner einlesen …", "Read a folder …"), "", || Act::PickFolder);
+        item(ui, acts, idle, t("Ordner einlesen …", "Read a folder …"), "", || Act::PickFolder);
         ui.separator();
         item(ui, acts, loaded, t("Neu einlesen", "Read again"), "F5", || Act::Rescan);
         item(ui, acts, loaded, t("Als CSV speichern …", "Save as CSV …"), "", || Act::Export);
         ui.separator();
         if sys::CAN_ELEVATE {
             let name = t("Als Administrator neu starten", "Restart as administrator");
-            item(ui, acts, !self.admin, name, "", || Act::Admin);
+            item(ui, acts, idle && !self.admin, name, "", || Act::Admin);
         }
         item(ui, acts, true, t("Beenden", "Exit"), "Alt+F4", || Act::Exit);
     }
@@ -254,7 +254,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let free = !self.busy();
-            let any = free && !self.sel.is_empty() && !self.chosen().is_empty();
+            let any = free && !self.sel.is_empty();
+            let idle = self.job.is_none();
             let one = free && self.cur != NONE;
             let acts = &mut self.acts;
             let mut b = |ui: &mut Ui, sign, text, tip: &str, on, color, act: Act| {
@@ -268,7 +269,7 @@ impl App {
                 icon::HOME,
                 t("Laufwerke", "Drives"),
                 t("Anderes Laufwerk oder anderen Ordner wählen", "Choose another drive or folder"),
-                true,
+                idle,
                 normal,
                 Act::Home,
             );
@@ -392,7 +393,7 @@ impl App {
     }
 
     fn status(&mut self, ui: &mut Ui) {
-        let (Some(tree), p) = (&self.tree, pal(ui)) else { return };
+        let (Some(tree), p) = (self.tree.clone(), pal(ui)) else { return };
         ui.horizontal(|ui| {
             if let Some(j) = &self.job {
                 ui.spinner();
@@ -402,6 +403,10 @@ impl App {
                     t("In den Papierkorb:", "To the recycle bin:")
                 };
                 ui.label(format!("{what} {} {} {}", (j.at.load(Relaxed) + 1).min(j.count), t("von", "of"), j.count));
+                if ui.add_enabled(!j.stop.load(Relaxed), egui::Button::new(t("Abbrechen", "Cancel")).small()).clicked()
+                {
+                    self.acts.push(Act::StopDelete);
+                }
                 return;
             }
             if let Some(s) = &self.scan {

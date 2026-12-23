@@ -6,7 +6,7 @@ use crate::scan::long_path;
 use crate::tree::HIDDEN;
 use crate::tree::Tree;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 
 /// Why an entry must stay, or None when it may go.
@@ -82,7 +82,21 @@ fn needed_by_windows(path: &Path, var: impl Fn(&str) -> Option<PathBuf>) -> bool
     let windows = var("SystemRoot").map(|p| low(&p));
     // these with all that is in them
     let whole = windows.iter().flat_map(|w| {
-        ["system32", "syswow64", "winsxs", "servicing", "boot", "fonts", "systemapps"].map(|d| w.join(d))
+        [
+            "system32",
+            "syswow64",
+            "winsxs",
+            "servicing",
+            "boot",
+            "fonts",
+            "systemapps",
+            "installer",
+            "inf",
+            "assembly",
+            "microsoft.net",
+            "explorer.exe",
+        ]
+        .map(|d| w.join(d))
     });
     if whole.into_iter().any(|w| path.starts_with(w)) {
         return true;
@@ -104,6 +118,8 @@ pub struct Done {
 pub struct Job {
     pub rx: mpsc::Receiver<Vec<Done>>,
     pub at: Arc<AtomicUsize>,
+    /// what has not been begun stays
+    pub stop: Arc<AtomicBool>,
     pub count: usize,
     pub for_good: bool,
 }
@@ -112,7 +128,8 @@ pub struct Job {
 pub fn start(list: Vec<(u32, PathBuf)>, for_good: bool, wake: impl Fn() + Send + 'static) -> Job {
     let (tx, rx) = mpsc::channel();
     let at = Arc::new(AtomicUsize::new(0));
-    let job = Job { rx, at: at.clone(), count: list.len(), for_good };
+    let stop = Arc::new(AtomicBool::new(false));
+    let job = Job { rx, at: at.clone(), stop: stop.clone(), count: list.len(), for_good };
     std::thread::spawn(move || {
         let one = |(id, path): (u32, PathBuf)| {
             let r = if for_good { remove(&path) } else { trash::delete(&path).map_err(|e| e.to_string()) };
@@ -125,7 +142,7 @@ pub fn start(list: Vec<(u32, PathBuf)>, for_good: bool, wake: impl Fn() + Send +
                 error: r.err(),
             }
         };
-        let done = list.into_iter().map(one).collect();
+        let done = list.into_iter().take_while(|_| !stop.load(Relaxed)).map(one).collect();
         let _ = tx.send(done);
         wake();
     });
@@ -194,6 +211,8 @@ mod tests {
         for p in [
             r"C:\Windows",
             r"c:\windows\System32\drivers",
+            r"C:\Windows\Installer\1a2b.msi",
+            r"C:\Windows\explorer.exe",
             r"C:\Users",
             r"C:\Users\Ich",
             r"C:\Users\ich\AppData",

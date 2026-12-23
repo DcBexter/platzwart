@@ -5,7 +5,7 @@ use crate::tree::{NONE, Shared, Tree};
 use eframe::egui::Color32;
 use rayon::prelude::*;
 
-// Shape and light of the cushions as in the program this one follows (see MECHANICS.md).
+// Shape and light of the cushions.
 const HEIGHT: f32 = 0.18;
 const FALLOFF: f32 = 0.91;
 const AMBIENT: f32 = 0.13;

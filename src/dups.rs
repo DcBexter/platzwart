@@ -1,6 +1,6 @@
 //! Finds files with the same content: first by size, then by their beginning, at last by all of it.
 
-use crate::scan::long_path;
+use crate::scan::{long_path, spinning};
 use crate::tree::{JUNCTION, LINK, Tree};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -39,7 +39,28 @@ pub struct Job {
 
 type File = (u32, PathBuf);
 
-pub fn start(tree: &Tree, at_least: u64, wake: impl Fn() + Send + 'static) -> Job {
+/// Threads of its own: the window sorts and draws with those all share, and would stand still until the search is over.
+pub fn start(tree: Arc<Tree>, at_least: u64, wake: impl Fn() + Send + 'static) -> Job {
+    let p = Arc::new(Progress::default());
+    let (tx, rx) = mpsc::channel();
+    let job = Job { p: p.clone(), rx };
+    std::thread::spawn(move || {
+        // a drive with a moving head reads one file after the other
+        let threads = if spinning(&tree.path) { 1 } else { 0 };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+        let work = || {
+            let todo = same_size(&tree, at_least);
+            // deleting in the meantime would have to copy the tree
+            drop(tree);
+            find(todo, &p)
+        };
+        let _ = tx.send(pool.map_or_else(|_| Vec::new(), |pool| pool.install(work)));
+        wake();
+    });
+    job
+}
+
+fn same_size(tree: &Tree, at_least: u64) -> Vec<(u64, Vec<File>)> {
     // further names of the same file take up nothing, a link is not the file it leads to, and files of which nothing lies here would have to be downloaded
     let mut list: Vec<u32> = tree
         .files()
@@ -50,16 +71,7 @@ pub fn start(tree: &Tree, at_least: u64, wake: impl Fn() + Send + 'static) -> Jo
         .collect();
     list.par_sort_unstable_by_key(|&i| (tree.node(i).size, i));
     let same = list.chunk_by(|&a, &b| tree.node(a).size == tree.node(b).size).filter(|g| g.len() > 1);
-    let todo: Vec<(u64, Vec<File>)> =
-        same.map(|g| (tree.node(g[0]).size, g.iter().map(|&i| (i, tree.path_of(i))).collect())).collect();
-    let p = Arc::new(Progress::default());
-    let (tx, rx) = mpsc::channel();
-    let job = Job { p: p.clone(), rx };
-    std::thread::spawn(move || {
-        let _ = tx.send(find(todo, &p));
-        wake();
-    });
-    job
+    same.map(|g| (tree.node(g[0]).size, g.iter().map(|&i| (i, tree.path_of(i))).collect())).collect()
 }
 
 fn find(todo: Vec<(u64, Vec<File>)>, p: &Progress) -> Vec<Group> {
@@ -131,12 +143,21 @@ mod tests {
         std::fs::write(dir.join("k1"), "gleich").unwrap();
         std::fs::write(dir.join("k2"), "gleich").unwrap();
         let (t, _) = crate::scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap();
-        let job = start(&t, 1, || {});
-        let found = job.rx.recv().unwrap();
+        let t = Arc::new(t);
+        // the threads all share are busy, and the search does not need them
+        let hold = Arc::new(std::sync::Mutex::new(()));
+        let held = hold.lock().unwrap();
+        for _ in 0..rayon::current_num_threads() {
+            let hold = hold.clone();
+            rayon::spawn(move || drop(hold.lock()));
+        }
+        let job = start(t.clone(), 1, || {});
+        let found = job.rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        drop(held);
         assert_eq!(found.iter().map(|g| (g.size, g.ids.len())).collect::<Vec<_>>(), [(200_000, 3), (6, 2)]);
         assert_eq!(found[0].spare(), 400_000);
         assert_eq!(job.p.read.load(Relaxed), job.p.total.load(Relaxed));
-        assert_eq!(start(&t, 1000, || {}).rx.recv().unwrap().len(), 1);
+        assert_eq!(start(t, 1000, || {}).rx.recv().unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

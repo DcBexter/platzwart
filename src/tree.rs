@@ -2,7 +2,7 @@
 //! That keeps millions of entries small and lets every step after the scan run in parallel.
 
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -157,7 +157,7 @@ pub struct Tree {
 
 /// The files of one folder never lie in the array of another, so each thread may write its own.
 pub struct Shared<T>(pub *mut T);
-unsafe impl<T> Sync for Shared<T> {}
+unsafe impl<T: Send> Sync for Shared<T> {}
 impl<T> Shared<T> {
     /// # Safety
     /// No two threads may use the same `i`, and it must lie within the array.
@@ -306,13 +306,13 @@ impl Tree {
         if id == self.root { (&self.path).into() } else { String::from_utf8_lossy(self.name_bytes(id)) }
     }
 
+    /// An entry and the folders it lies in, up to the root.
+    pub fn up(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
+        std::iter::successors(Some(id), |&i| Some(self.node(i).parent).filter(|&p| p != NONE))
+    }
+
     fn chain(&self, id: u32) -> Vec<u32> {
-        let mut c = vec![id];
-        let mut p = self.node(id).parent;
-        while p != NONE {
-            c.push(p);
-            p = self.node(p).parent;
-        }
+        let mut c: Vec<u32> = self.up(id).collect();
         c.reverse();
         c
     }
@@ -348,19 +348,6 @@ impl Tree {
         <OsString as std::os::windows::ffi::OsStringExt>::from_wide(&w).into()
     }
 
-    /// Whether `id` lies in `folder`, or is it.
-    pub fn within(&self, mut id: u32, folder: u32) -> bool {
-        loop {
-            if id == folder {
-                return true;
-            }
-            id = self.node(id).parent;
-            if id == NONE {
-                return false;
-            }
-        }
-    }
-
     /// All files that can be reached, in no order.
     pub fn files(&self) -> impl ParallelIterator<Item = u32> + '_ {
         (0..self.nodes.len() as u32).into_par_iter().filter(|&i| self.node(i).flags & (DIR | GONE) == 0)
@@ -374,35 +361,36 @@ impl Tree {
         }
     }
 
-    /// Takes an entry with all below it out of the tree, after it was deleted.
-    pub fn remove(&mut self, id: u32) {
-        if id == self.root || self.node(id).is(GONE) {
-            return;
+    /// Takes entries with all below them out of the tree, after they were deleted. All at once: the lists of the folders
+    /// above are put in order only a single time, however many entries went.
+    pub fn remove(&mut self, ids: &[u32]) {
+        let mut touched = HashSet::new();
+        for &id in ids {
+            if id == self.root || self.node(id).is(GONE) {
+                continue;
+            }
+            self.each_below(id, &mut |n, exts| drop_node(n, exts));
+            let n = *self.node(id);
+            for a in self.above(id) {
+                let p = &mut self.nodes[a as usize];
+                p.size -= n.size;
+                p.alloc -= n.alloc;
+                p.files -= n.files + !n.is_dir() as u32;
+                p.dirs -= n.dirs + n.is_dir() as u32;
+                touched.insert(a);
+            }
         }
-        self.each_below(id, &mut |n, exts| drop_node(n, exts));
-        let n = *self.node(id);
-        for &a in &self.above(id) {
-            let p = &mut self.nodes[a as usize];
-            p.size -= n.size;
-            p.alloc -= n.alloc;
-            p.files -= n.files + !n.is_dir() as u32;
-            p.dirs -= n.dirs + n.is_dir() as u32;
-        }
-        let p = *self.node(n.parent);
-        let list = &mut self.kids[p.kids as usize..(p.kids + p.kid_count) as usize];
-        if let Some(at) = list.iter().position(|&k| k == id) {
-            list[at..].rotate_left(1);
-            self.nodes[n.parent as usize].kid_count -= 1;
-        }
-        self.resort_above(n.parent);
+        self.tidy_lists(touched);
     }
 
-    fn resort_above(&mut self, id: u32) {
-        for a in self.chain(id) {
-            let n = *self.node(a);
-            let mut list = self.kids(a).to_vec();
+    /// Leaves out what is gone from the lists of these folders and puts the largest first again.
+    fn tidy_lists(&mut self, folders: impl IntoIterator<Item = u32>) {
+        for f in folders {
+            let mut list: Vec<u32> = self.kids(f).iter().copied().filter(|&k| !self.node(k).is(GONE)).collect();
             list.sort_by_key(|&k| std::cmp::Reverse((self.node(k).alloc, self.node(k).size)));
-            self.kids[n.kids as usize..(n.kids + n.kid_count) as usize].copy_from_slice(&list);
+            let n = &mut self.nodes[f as usize];
+            n.kid_count = list.len() as u32;
+            self.kids[n.kids as usize..][..list.len()].copy_from_slice(&list);
         }
     }
 
@@ -453,7 +441,7 @@ impl Tree {
             p.dirs = p.dirs - old.dirs + root.dirs;
             p.mtime = p.mtime.max(root.mtime);
         }
-        self.resort_above(id);
+        self.tidy_lists(self.chain(id));
     }
 }
 
@@ -489,11 +477,12 @@ fn number_endings(chunk: &mut [Node], ids: &[u32], map: &[u32]) -> HashMap<u32, 
 }
 
 fn drop_node(n: &mut Node, exts: &mut [Ext]) {
-    n.flags |= GONE;
-    if n.ext != NONE {
+    // it may have been deleted before the folder it lay in
+    if !n.is(GONE) && n.ext != NONE {
         let e = &mut exts[n.ext as usize];
         (e.size, e.alloc, e.files) = (e.size - n.size, e.alloc - n.alloc, e.files - 1);
     }
+    n.flags |= GONE;
 }
 
 /// The ending of a file name with its dot. `.gitignore` has none.
@@ -589,14 +578,21 @@ pub mod tests {
     #[test]
     fn deleting_updates_everything_above() {
         let mut t = sample();
-        t.remove(4);
+        t.remove(&[4]);
         assert_eq!(sums(&t, 0), (30, 2, 1));
         assert_eq!(t.kids(1), [3]);
-        t.remove(2);
+        t.remove(&[2, 2]);
         assert_eq!((sums(&t, 0), t.kids(0)), ((10, 1, 1), &[1][..]));
-        t.remove(2);
+        t.remove(&[2]);
         assert_eq!(sums(&t, 0), (10, 1, 1));
         assert_eq!(t.exts.iter().map(|e| e.files).sum::<u32>(), 1);
+        // a file, then the folder it lay in, and the other way round
+        for ids in [[5, 1], [1, 5]] {
+            let mut t = sample();
+            t.remove(&ids);
+            assert_eq!((sums(&t, 0), t.kids(0)), ((20, 1, 0), &[2][..]));
+            assert_eq!(t.exts.iter().map(|e| e.files).sum::<u32>(), 1);
+        }
     }
 
     #[test]
