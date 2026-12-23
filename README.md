@@ -36,6 +36,7 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 - **Windows ohne Installation:** [Platzwart.exe](../../releases/latest/download/Platzwart.exe) herunterladen und starten.
 - **Ubuntu ab 22.04, Debian ab 12:** [Platzwart-Linux-amd64.deb](../../releases/latest/download/Platzwart-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Platzwart-Linux-amd64.deb` installieren.
 - **Fedora, openSUSE:** [Platzwart-Linux-x86_64.rpm](../../releases/latest/download/Platzwart-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Platzwart-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Platzwart-Linux-x86_64.rpm`.
+- **Nur fürs Windows-Terminal:** [platzwart-cli.exe](../../releases/latest/download/platzwart-cli.exe) herunterladen und dort starten.
 - **Anderes Linux:** [Platzwart-Linux-x86_64.tar.gz](../../releases/latest/download/Platzwart-Linux-x86_64.tar.gz) entpacken und `bin/platzwart` starten.
 
 ## So geht’s
@@ -44,12 +45,37 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 2. In der Liste oder auf der Kachelkarte nachsehen, was viel Platz belegt. Jede Kachel ist eine Datei, ihre Größe der belegte Platz, ihre Farbe der Dateityp.
 3. Was Sie nicht mehr brauchen, anklicken und mit **Papierkorb** (Entf) oder **Löschen** (Umschalt+Entf) entfernen. Das lässt sich unten im Fenster abbrechen, was schon gelöscht ist, bleibt gelöscht.
 
+## Im Terminal
+
+`platzwart-cli` liest mit demselben Kern wie das Fenster ein und braucht keinen Desktop, läuft also auch über SSH. Es ist im Windows-Installer und in den Linux-Paketen enthalten. In Windows danach ein neues Terminal öffnen.
+
+```
+platzwart-cli               # Laufwerk wählen
+platzwart-cli D:\Fotos      # Ordner gleich einlesen
+platzwart-cli -l D:\Fotos   # nur eine kurze Liste ausgeben
+platzwart-cli -lf -n 50 D:\ # die 50 größten Dateien
+platzwart-cli update        # neueste Version installieren
+```
+
+```
+╭ Platzwart D:\ ───────────────────────────────────── 620.000 Dateien · 930,0 GB · 2,2 s ╮
+│ ▸ Spiele\                    412,0 GB ██████████▋░░░░░░░░░░░░░  44,3 %                  │
+│   Videos\                    231,0 GB ██████░░░░░░░░░░░░░░░░░░  24,8 %                  │
+│   Backup.zip                 118,0 GB ███░░░░░░░░░░░░░░░░░░░░░  12,7 %                  │
+╰ ↑↓←→ bewegen  / suchen  f Dateien  r neu  Entf Papierkorb  q Ende ─────────────── 1/14 ╯
+```
+
+- Wird die Ausgabe umgeleitet, kommt immer die Liste, ohne Farben und Balken.
+- Die Dateitabelle liest es in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann es nicht.
+- Duplikate, Kachelkarte und endgültiges Löschen gibt es nur im Fenster.
+- Gibt es eine neue Version, sagt es Bescheid. Ein Update erneuert immer beide Programme, wenn sie im selben Ordner liegen, egal von welchem es ausgeht.
+
 ## Gut zu wissen
 
 - **Dateien** listet die größten Dateien auf und sucht nach Namen, auch mit `*` und `?`.
 - **Duplikate** vergleicht den Inhalt, nicht nur Name und Größe.
 - Systemordner und ganze Laufwerke lassen sich nicht aus Versehen löschen.
-- **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über** abschalten.
+- **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über** abschalten, das gilt auch für `platzwart-cli`. Ohne Fenster geht es mit der Umgebungsvariable `PLATZWART_NO_UPDATE_CHECK=1`.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove platzwart`, in Fedora mit `sudo dnf remove platzwart`, sonst die Programmdatei löschen. Die Einstellungen bleiben erhalten, sie liegen in `%APPDATA%\Platzwart`, unter Linux in `~/.config/platzwart`.
 
 ---

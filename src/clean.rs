@@ -1,7 +1,7 @@
 //! Removing files and folders: into the recycle bin or for good, never what the system needs to run.
 
-use crate::look::t;
 use crate::scan::long_path;
+use crate::text::t;
 #[cfg(windows)]
 use crate::tree::HIDDEN;
 use crate::tree::Tree;

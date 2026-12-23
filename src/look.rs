@@ -1,66 +1,9 @@
-//! Language, numbers, colours and fonts.
+//! Colours and fonts, and by way of `text` language and numbers.
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, RichText, Stroke, Theme};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-static GERMAN: AtomicBool = AtomicBool::new(true);
-
-pub fn set_german(on: bool) {
-    // the tests run side by side and all expect German
-    GERMAN.store(on || cfg!(test), Relaxed);
-}
-
-pub fn german() -> bool {
-    GERMAN.load(Relaxed)
-}
-
-pub fn t<'a>(de: &'a str, en: &'a str) -> &'a str {
-    if german() { de } else { en }
-}
-
-/// 1234567 → 1.234.567
-pub fn count(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push_str(t(".", ","));
-        }
-        out.push(c);
-    }
-    out
-}
-
-pub fn decimal(v: f64, places: usize) -> String {
-    let s = format!("{v:.places$}");
-    if german() { s.replace('.', ",") } else { s }
-}
-
-pub fn bytes(n: u64) -> String {
-    let mut v = n as f64;
-    for unit in ["B", "KB", "MB", "GB"] {
-        // 1023,96 would be shown as 1024,0
-        if v < 1023.95 {
-            return if unit == "B" { format!("{n} B") } else { format!("{} {unit}", decimal(v, 1)) };
-        }
-        v /= 1024.0;
-    }
-    format!("{} TB", decimal(v, 1))
-}
-
-/// "1 Datei", "3.000 Dateien"
-pub fn files(n: u64) -> String {
-    format!("{} {}", count(n), if n == 1 { t("Datei", "file") } else { t("Dateien", "files") })
-}
-
-pub fn date(seconds: u32) -> String {
-    if seconds == 0 {
-        return String::new();
-    }
-    let d = chrono::DateTime::from_timestamp(seconds as i64, 0).unwrap_or_default().with_timezone(&chrono::Local);
-    d.format(t("%d.%m.%Y", "%Y-%m-%d")).to_string()
-}
+pub use crate::text::*;
 
 /// The colours of the file types, in the order of how much they take up. The last one is for all the others.
 pub const TYPES: [Color32; 13] = [
@@ -221,18 +164,4 @@ fn style(ctx: &egui::Context, theme: Theme, p: &'static Pal, back: Color32, fiel
         w.inactive.bg_fill = field;
         w.inactive.bg_stroke.color = p.weak.gamma_multiply(0.55);
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_as_they_are_written() {
-        set_german(true);
-        assert_eq!([count(0), count(999), count(1234567)], ["0", "999", "1.234.567"]);
-        assert_eq!([bytes(508), bytes(1024), bytes(1 << 30)], ["508 B", "1,0 KB", "1,0 GB"]);
-        assert_eq!([bytes(1048575), bytes(5 << 50)], ["1,0 MB", "5120,0 TB"]);
-        assert_eq!([files(1), files(2)], ["1 Datei", "2 Dateien"]);
-    }
 }

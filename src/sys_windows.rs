@@ -52,9 +52,9 @@ pub fn tidy(path: &str) -> String {
     full.unwrap_or_else(|| path.trim_end_matches('\\').into())
 }
 
-/// Where the settings of all programs lie.
+/// Where the settings of this program lie.
 pub fn settings_dir() -> std::path::PathBuf {
-    std::env::var_os("APPDATA").unwrap_or_default().into()
+    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Platzwart")
 }
 
 pub fn german() -> bool {

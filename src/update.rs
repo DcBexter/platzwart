@@ -1,18 +1,21 @@
 //! Updates from the GitHub releases, as in Twin Panel and JustizBeleg: look for one, check it, swap the program file and
 //! start the new one. Any older version is put back the same way.
 
-use crate::look::t;
+use crate::text::t;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(not(windows))]
+use std::process::Stdio;
 use std::time::Duration;
 
 /// `https://github.com/<owner>/<repo>`
 pub const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Where the packages for Linux put the program.
-const PACKAGED: &str = "/usr/bin/platzwart";
+/// Which program this is: the window, or the one for the terminal. Each updates the other with it.
+const ME: &str = env!("CARGO_BIN_NAME");
+const OTHER: &str = if ME.len() == "platzwart".len() { "platzwart-cli" } else { "platzwart" };
 /// The program looks by itself every six hours at most.
 const PAUSE: i64 = 6 * 60 * 60;
 
@@ -27,7 +30,8 @@ enum Kind {
 
 impl Kind {
     fn of(exe: &Path) -> Kind {
-        if cfg!(windows) || exe != Path::new(PACKAGED) {
+        // where the packages for Linux put the program
+        if cfg!(windows) || exe != Path::new("/usr/bin").join(ME) {
             return Kind::Own;
         }
         // Debian can have `rpm` too, but there it knows of no package
@@ -37,9 +41,11 @@ impl Kind {
         }
     }
 
-    fn file(self) -> &'static str {
+    /// The published file with this program in it.
+    fn file(self, program: &str) -> &'static str {
         match self {
-            Kind::Own if cfg!(windows) => "Platzwart.exe",
+            Kind::Own if cfg!(windows) && program == "platzwart" => "Platzwart.exe",
+            Kind::Own if cfg!(windows) => "platzwart-cli.exe",
             Kind::Own => "Platzwart-Linux-x86_64.tar.gz",
             Kind::Deb => "Platzwart-Linux-amd64.deb",
             Kind::Rpm => "Platzwart-Linux-x86_64.rpm",
@@ -80,12 +86,12 @@ impl Answer {
         self.tag_name.trim_start_matches('v').into()
     }
 
-    fn file(&self, kind: Kind) -> Option<&Asset> {
-        self.assets.iter().find(|a| a.name == kind.file())
+    fn file(&self, kind: Kind, program: &str) -> Option<&Asset> {
+        self.assets.iter().find(|a| a.name == kind.file(program))
     }
 
     fn release(&self, kind: Kind) -> Option<Release> {
-        self.file(kind)?;
+        self.file(kind, ME)?;
         let date = chrono::DateTime::parse_from_rfc3339(&self.published_at);
         Some(Release {
             version: self.version(),
@@ -175,24 +181,48 @@ fn sum_ok(data: &[u8], digest: Option<&str>) -> bool {
     digest.and_then(|d| d.strip_prefix("sha256:")).is_some_and(|want| want.eq_ignore_ascii_case(&is))
 }
 
-/// Loads the version, checks it and puts it in the place of this program. Returns the file to start.
+/// The other program, when it lies beside this one.
+fn beside(exe: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) { Kind::Own.file(OTHER) } else { OTHER };
+    Some(exe.with_file_name(name)).filter(|p| p.is_file())
+}
+
+fn load(file: &Asset) -> Result<Vec<u8>, String> {
+    let data = get(&file.browser_download_url, 15)?;
+    if sum_ok(&data, file.digest.as_deref()) {
+        return Ok(data);
+    }
+    Err(t(
+        "Die geladene Datei ist beschädigt. Es wurde nichts verändert.",
+        "The file loaded is damaged. Nothing was changed.",
+    )
+    .into())
+}
+
+/// Loads the version, checks it and puts it in the place of this program, and of the other one if that lies beside it.
+/// Returns the file to start.
 pub fn install(version: &str) -> Result<PathBuf, String> {
     // asked before the swap: Linux names a replaced program "… (deleted)"
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let kind = Kind::of(&exe);
     let r: Answer = github(&format!("releases/tags/v{version}"))?;
-    let file = r.file(kind).ok_or_else(|| {
+    let file = r.file(kind, ME).ok_or_else(|| {
         format!("Version {version} {}", t("enthält keine Datei für dieses System.", "has no file for this system."))
     })?;
-    let data = get(&file.browser_download_url, 15)?;
-    if !sum_ok(&data, file.digest.as_deref()) {
-        return Err(t(
-            "Die geladene Datei ist beschädigt. Es wurde nichts verändert.",
-            "The file loaded is damaged. Nothing was changed.",
-        )
-        .into());
-    }
-    let done = if kind == Kind::Own { replace(&exe, &data) } else { install_package(kind, &data) };
+    let data = load(file)?;
+    let done = if kind == Kind::Own {
+        // versions before 0.3.0 have none for the terminal
+        let other = beside(&exe).zip(r.file(kind, OTHER));
+        let other = match other {
+            // under Linux both are in one archive
+            Some((path, same)) if same.name == file.name => Some((path, data.clone())),
+            Some((path, file)) => Some((path, load(file)?)),
+            None => None,
+        };
+        replace_both(&exe, &data, other)
+    } else {
+        install_package(kind, &data)
+    };
     done.map_err(|e| {
         format!(
             "{} {e}\n{}",
@@ -208,21 +238,32 @@ pub fn install(version: &str) -> Result<PathBuf, String> {
 fn install_package(kind: Kind, data: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let line: &[&str] = match kind {
-        Kind::Rpm => &["rpm", "-U", "--oldpackage", "--replacepkgs"],
+        // newer ones take only signed packages; this one is not, but its sum was compared with the one from GitHub
+        Kind::Rpm => &["rpm", "-U", "--oldpackage", "--replacepkgs", "--nosignature"],
         _ => &["apt-get", "install", "-y", "--allow-downgrades"],
     };
     // only this person may put something in there, and it must not exist yet
     let dir = std::env::temp_dir().join(format!("platzwart-update-{}", std::process::id()));
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    let file = dir.join(kind.file());
-    let out = std::fs::write(&file, data).and_then(|()| Command::new("pkexec").args(line).arg(&file).output());
+    let file = dir.join(kind.file(ME));
+    // a terminal can ask for the password itself, also where there is no desktop
+    let mut command = match ME {
+        "platzwart" => Command::new("pkexec"),
+        _ if crate::sys::is_admin() => Command::new("env"),
+        _ => Command::new("sudo"),
+    };
+    command.args(line).arg(&file);
+    if ME != "platzwart" {
+        command.stdin(Stdio::inherit()).stdout(Stdio::inherit());
+    }
+    let out = std::fs::write(&file, data).and_then(|()| command.output());
     let _ = std::fs::remove_dir_all(&dir);
     let out = out?;
     if out.status.success() {
         return Ok(());
     }
     let text = String::from_utf8_lossy(&out.stderr);
-    Err(std::io::Error::other(text.trim().lines().last().unwrap_or("pkexec").to_string()))
+    Err(std::io::Error::other(text.trim().lines().last().unwrap_or(line[0]).to_string()))
 }
 
 #[cfg(windows)]
@@ -232,7 +273,7 @@ fn install_package(_: Kind, _: &[u8]) -> std::io::Result<()> {
 
 /// Writes the program that `data` holds.
 #[cfg(windows)]
-fn unpack(to: &Path, data: &[u8]) -> std::io::Result<()> {
+fn unpack(to: &Path, data: &[u8], _: &str) -> std::io::Result<()> {
     if !data.starts_with(b"MZ") {
         return Err(std::io::Error::other("not a Windows program"));
     }
@@ -240,21 +281,41 @@ fn unpack(to: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn unpack(to: &Path, data: &[u8]) -> std::io::Result<()> {
+fn unpack(to: &Path, data: &[u8], program: &str) -> std::io::Result<()> {
     let archive = with_ending(to, ".tar.gz");
     std::fs::write(&archive, data)?;
-    let out = Command::new("tar").arg("-xzOf").arg(&archive).arg("bin/platzwart").output();
+    let out = Command::new("tar").arg("-xzOf").arg(&archive).arg(format!("bin/{program}")).output();
     let _ = std::fs::remove_file(&archive);
     let out = out?;
     if !out.status.success() || !out.stdout.starts_with(b"\x7fELF") {
-        return Err(std::io::Error::other("no program in the archive"));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "no program in the archive"));
     }
     std::fs::write(to, out.stdout)
 }
 
-fn replace(exe: &Path, data: &[u8]) -> std::io::Result<()> {
+/// Either both programs are new afterwards or none is.
+fn replace_both(exe: &Path, data: &[u8], other: Option<(PathBuf, Vec<u8>)>) -> std::io::Result<()> {
+    if let Some(p) = beside(exe) {
+        // one from an earlier update must not come back when this one fails
+        let _ = std::fs::remove_file(with_ending(&p, ".alt"));
+    }
+    if let Some((path, data)) = &other {
+        match replace(path, data, OTHER) {
+            // an archive from before 0.3.0
+            Err(e) if cfg!(not(windows)) && e.kind() == std::io::ErrorKind::InvalidData => {}
+            r => r?,
+        }
+    }
+    replace(exe, data, ME).inspect_err(|_| {
+        if let Some((path, _)) = &other {
+            let _ = put_back(path);
+        }
+    })
+}
+
+fn replace(exe: &Path, data: &[u8], program: &str) -> std::io::Result<()> {
     let (new, old) = (with_ending(exe, ".neu"), with_ending(exe, ".alt"));
-    let done = unpack(&new, data).and_then(|()| {
+    let done = unpack(&new, data, program).and_then(|()| {
         // the same rights as before; under Linux running it is one of them
         #[cfg(not(windows))]
         std::fs::set_permissions(&new, std::fs::metadata(exe)?.permissions())?;
@@ -269,12 +330,41 @@ fn replace(exe: &Path, data: &[u8]) -> std::io::Result<()> {
 /// Starts the new version. Virus scanners often hold a fresh file for some seconds. If it does not start at all, the one
 /// before comes back, or there would be no program left.
 pub fn start(exe: &Path) -> Result<(), String> {
-    start_with(exe, 15, Duration::from_secs(1)).map_err(|e| match put_back(exe) {
+    start_with(exe, 15, Duration::from_secs(1)).map_err(|e| go_back(exe, &e))
+}
+
+/// Whether the version just installed runs in the terminal; what it replaced is then no longer needed.
+#[allow(dead_code)] // the window starts it anew instead
+pub fn check(exe: &Path) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..15 {
+        match Command::new(exe).arg("--version").output() {
+            Ok(o) if o.status.success() => {
+                for p in [Some(exe.to_path_buf()), beside(exe)].into_iter().flatten() {
+                    // Windows keeps the one that is running until the next start
+                    let _ = std::fs::remove_file(with_ending(&p, ".alt"));
+                }
+                return Ok(());
+            }
+            Ok(o) => return Err(go_back(exe, &o.status.to_string())),
+            Err(e) => last = e.to_string(),
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    Err(go_back(exe, &last))
+}
+
+/// Brings the version before back and says so.
+fn go_back(exe: &Path, e: &str) -> String {
+    if let Some(other) = beside(exe) {
+        let _ = put_back(&other);
+    }
+    match put_back(exe) {
         Ok(()) => format!("{} ({e})", t("Die bisherige Version bleibt installiert.", "The version before stays.")),
         Err(b) => {
             format!("{} ({e}; {b})", t("Bitte das Programm neu herunterladen.", "Please download the program again."))
         }
-    })
+    }
 }
 
 fn put_back(exe: &Path) -> std::io::Result<()> {
@@ -307,7 +397,7 @@ fn start_with(exe: &Path, tries: u32, pause: Duration) -> Result<(), String> {
 /// Removes the program file before; right after the new start it can still be held for a moment.
 pub fn clean_up() {
     let Ok(old) = std::env::current_exe().map(|e| with_ending(&e, ".alt")) else { return };
-    if old.exists() {
+    if old.exists() && std::fs::remove_file(&old).is_err() {
         std::thread::spawn(move || {
             for _ in 0..20 {
                 if std::fs::remove_file(&old).is_ok() {
@@ -344,7 +434,7 @@ mod tests {
             serde_json::from_value::<Answer>(v).unwrap().release(Kind::Own)
         };
         let want = Release { version: "0.3.0".into(), date: "02.01.2027".into(), notes: "## Neu\n- a".into() };
-        assert_eq!((of(Kind::Own.file()), of("Platzwart-Setup.exe")), (Some(want), None));
+        assert_eq!((of(Kind::Own.file(ME)), of("Platzwart-Setup.exe")), (Some(want), None));
     }
 
     #[test]
@@ -356,15 +446,17 @@ mod tests {
 
     /// What is downloaded, and the program in it.
     #[cfg(windows)]
-    fn published() -> (Vec<u8>, &'static [u8]) {
+    fn published(_: &str) -> (Vec<u8>, &'static [u8]) {
         (b"MZ new".into(), b"MZ new")
     }
 
     #[cfg(not(windows))]
-    fn published() -> (Vec<u8>, &'static [u8]) {
-        let dir = temp("archive");
+    fn published(name: &str) -> (Vec<u8>, &'static [u8]) {
+        let dir = temp(name);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
-        std::fs::write(dir.join("bin/platzwart"), b"\x7fELF new").unwrap();
+        for program in [ME, OTHER] {
+            std::fs::write(dir.join("bin").join(program), b"\x7fELF new").unwrap();
+        }
         let out = Command::new("tar").arg("-czC").arg(&dir).arg("bin").output().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         (out.stdout, b"\x7fELF new")
@@ -374,15 +466,37 @@ mod tests {
     fn swapping_and_going_back() {
         let exe = temp("swap");
         std::fs::write(&exe, "old").unwrap();
-        assert!(replace(&exe, b"<html>").is_err());
+        assert!(replace(&exe, b"<html>", ME).is_err());
         assert!(std::fs::read(&exe).unwrap() == b"old" && !with_ending(&exe, ".neu").exists());
         assert!(put_back(&exe).is_err() && exe.exists());
-        let (download, program) = published();
-        replace(&exe, &download).unwrap();
+        let (download, program) = published("archive-swap");
+        replace(&exe, &download, ME).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), program);
         put_back(&exe).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"old");
         std::fs::remove_file(&exe).unwrap();
+    }
+
+    #[test]
+    fn both_programs_or_none() {
+        let dir = temp("both");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("mine");
+        assert_eq!(beside(&exe), None);
+        let other = dir.join(if cfg!(windows) { Kind::Own.file(OTHER) } else { OTHER });
+        let old = || [&exe, &other].map(|p| std::fs::write(p, "old").unwrap());
+        let now = || [&exe, &other].map(|p| std::fs::read(p).unwrap());
+        old();
+        assert_eq!(beside(&exe).as_ref(), Some(&other));
+        let (download, program) = published("archive-both");
+        replace_both(&exe, &download, Some((other.clone(), download.clone()))).unwrap();
+        assert_eq!(now(), [program, program]);
+        // the new one does not run: both are the old ones again
+        go_back(&exe, "");
+        assert_eq!(now(), [b"old", b"old"]);
+        assert!(replace_both(&exe, b"<html>", Some((other.clone(), download.clone()))).is_err());
+        assert_eq!(now(), [b"old", b"old"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

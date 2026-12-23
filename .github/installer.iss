@@ -17,6 +17,7 @@ DisableProgramGroupPage=yes
 SetupIconFile=..\packaging\icon.ico
 WizardStyle=modern
 SolidCompression=yes
+ChangesEnvironment=yes
 OutputDir=..\dist
 OutputBaseFilename=Platzwart-Setup
 
@@ -26,6 +27,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; DestName: "Platzwart.exe"
+Source: "..\target\release\platzwart-cli.exe"; DestDir: "{app}"
 
 [Icons]
 Name: "{autoprograms}\Platzwart"; Filename: "{app}\Platzwart.exe"
@@ -36,3 +38,42 @@ Filename: "{app}\Platzwart.exe"; Description: "{cm:LaunchProgram,Platzwart}"; Fl
 
 [UninstallDelete]
 Type: files; Name: "{app}\Platzwart.exe.alt"
+Type: files; Name: "{app}\platzwart-cli.exe.alt"
+
+[Code]
+// Damit platzwart-cli in jedem Terminal gefunden wird: Der Ordner kommt in den PATH der Person und beim Entfernen wieder heraus.
+procedure ChangePath(Add: Boolean);
+var
+  Path, Dir: String;
+  At: Integer;
+begin
+  // was sich nicht lesen laesst, darf auch nicht ueberschrieben werden
+  if RegValueExists(HKCU, 'Environment', 'Path') and not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
+    exit;
+  Dir := ExpandConstant('{app}');
+  At := Pos(';' + Lowercase(Dir) + ';', ';' + Lowercase(Path) + ';');
+  if Add = (At > 0) then
+    exit;
+  if not Add then begin
+    // mit dem Semikolon dahinter, oder mit dem davor, wenn er am Ende steht
+    if (At > 1) and (At + Length(Dir) > Length(Path)) then
+      At := At - 1;
+    Delete(Path, At, Length(Dir) + 1);
+  end else if (Path = '') or (Path[Length(Path)] = ';') then
+    Path := Path + Dir
+  else
+    Path := Path + ';' + Dir;
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    ChangePath(True);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    ChangePath(False);
+end;
