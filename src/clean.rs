@@ -1,8 +1,10 @@
-//! Removing files and folders: into the recycle bin or for good, never what Windows needs to run.
+//! Removing files and folders: into the recycle bin or for good, never what the system needs to run.
 
 use crate::look::t;
 use crate::scan::long_path;
-use crate::tree::{HIDDEN, Tree};
+#[cfg(windows)]
+use crate::tree::HIDDEN;
+use crate::tree::Tree;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
@@ -13,6 +15,11 @@ pub fn protected(tree: &Tree, id: u32) -> Option<&'static str> {
     if id == tree.root && path.parent().is_none() {
         return Some(t("Ein ganzes Laufwerk lässt sich hier nicht löschen.", "A whole drive cannot be deleted here."));
     }
+    stays(tree, id, &path)
+}
+
+#[cfg(windows)]
+fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
     let name = tree.name(id).to_lowercase();
     let on_top = path.parent().is_some_and(|p| p.parent().is_none());
     if on_top && tree.node(id).is(HIDDEN) {
@@ -32,7 +39,7 @@ pub fn protected(tree: &Tree, id: u32) -> Option<&'static str> {
         }
     }
     let needed = |p: &Path| needed_by_windows(p, |k| std::env::var_os(k).map(PathBuf::from));
-    needed(&path).then(|| {
+    needed(path).then(|| {
         t(
             "Windows oder installierte Programme brauchen diesen Ordner.",
             "Windows or installed programs need this folder.",
@@ -40,7 +47,35 @@ pub fn protected(tree: &Tree, id: u32) -> Option<&'static str> {
     })
 }
 
+#[cfg(not(windows))]
+fn stays(_: &Tree, _: u32, path: &Path) -> Option<&'static str> {
+    // deleting goes into everything that is mounted below
+    if crate::sys::mounts().iter().any(|m| m.dir.starts_with(path)) {
+        return Some(t("Darin ist ein Laufwerk eingehängt.", "A drive is mounted in it."));
+    }
+    needed_by_linux(path, std::env::var_os("HOME").map(PathBuf::from))
+        .then(|| t("Linux oder installierte Programme brauchen das.", "Linux or installed programs need this."))
+}
+
+#[cfg(not(windows))]
+fn needed_by_linux(path: &Path, home: Option<PathBuf>) -> bool {
+    // these with all that is in them
+    let whole = ["/bin", "/boot", "/dev", "/efi", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/run", "/sbin", "/sys"];
+    let whole = whole.iter().chain(&["/usr", "/var/lib/dpkg", "/var/lib/rpm", "/var/lib/pacman"]);
+    if whole.into_iter().any(|w| path.starts_with(w))
+        && !(path.starts_with("/usr/local") || path.starts_with("/run/media"))
+    {
+        return true;
+    }
+    // these themselves and everything above them, but not what is in them
+    let own = ["/home", "/mnt", "/media", "/opt", "/root", "/run/media", "/srv", "/tmp", "/usr/local", "/var/cache"];
+    let own = own.iter().chain(&["/var/lib/dpkg", "/var/log", "/var/tmp"]).map(PathBuf::from);
+    let of_home = home.iter().flat_map(|h| [".config", ".local/share", ".local/bin"].map(|d| h.join(d)));
+    own.chain(of_home).any(|p| p.starts_with(path))
+}
+
 /// `var` gives the folders of the system by the names of their environment variables.
+#[cfg(windows)]
 fn needed_by_windows(path: &Path, var: impl Fn(&str) -> Option<PathBuf>) -> bool {
     let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
     let path = low(path);
@@ -113,6 +148,38 @@ fn remove(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_stays() {
+        let needed = |p: &str| needed_by_linux(Path::new(p), Some("/home/ich".into()));
+        for p in [
+            "/",
+            "/usr",
+            "/usr/bin/env",
+            "/etc/fstab",
+            "/home",
+            "/home/ich",
+            "/home/ich/.config",
+            "/var",
+            "/var/lib",
+            "/usr/local",
+        ] {
+            assert!(needed(p), "{p}");
+        }
+        for p in [
+            "/home/ich/Downloads",
+            "/home/ich/.cache",
+            "/home/ich/.config/x",
+            "/opt/spiel",
+            "/var/log/alt.gz",
+            "/usr/local/x",
+            "/usrx",
+        ] {
+            assert!(!needed(p), "{p}");
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn windows_stays() {
         let var = |k: &str| {
@@ -158,13 +225,18 @@ mod tests {
         let mut rights = locked.metadata().unwrap().permissions();
         rights.set_readonly(true);
         std::fs::set_permissions(&locked, rights).unwrap();
-        let made = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(go.join("link"))
-            .arg(&keep)
-            .output()
-            .unwrap();
-        assert!(made.status.success());
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(go.join("link"))
+                .arg(&keep)
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+        }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(&keep, go.join("link")).unwrap();
         let done = start(vec![(7, go.clone()), (8, dir.join("fehlt"))], true, || {}).rx.recv().unwrap();
         assert!(done[0].gone && done[0].error.is_none() && done[0].id == 7 && !go.exists());
         assert!(done[1].gone && done[1].error.is_some());

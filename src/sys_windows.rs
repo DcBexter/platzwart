@@ -1,5 +1,6 @@
 //! What Windows does for the program: list the drives, ask for administrator rights, show files.
 
+use crate::scan::Drive;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
@@ -13,23 +14,43 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Drive {
-    /// `C:\`
-    pub path: String,
-    pub label: String,
-    pub system: String,
-    pub total: u64,
-    pub free: u64,
-    /// in or at this computer, not on the network
-    pub local: bool,
+/// Whether the program can ask for administrator rights itself.
+pub const CAN_ELEVATE: bool = true;
+
+/// `C:\` for a whole drive.
+pub fn is_drive(path: &str) -> bool {
+    let b = path.as_bytes();
+    (b.len() == 2 || b.len() == 3 && b[2] == b'\\') && b[1] == b':' && b[0].is_ascii_alphabetic()
 }
 
-impl Drive {
-    /// Whether its file table can be read, which is by far the fastest way but needs administrator rights.
-    pub fn has_table(&self) -> bool {
-        self.local && self.system == "NTFS"
-    }
+/// A path as a person or another program gives it, the way the rest of the program wants it.
+pub fn tidy(path: &str) -> String {
+    let path = path.trim().trim_matches('"').replace('/', "\\");
+    if is_drive(&path) { format!("{}:\\", path[..1].to_uppercase()) } else { path.trim_end_matches('\\').into() }
+}
+
+/// Where the settings of all programs lie.
+pub fn settings_dir() -> std::path::PathBuf {
+    std::env::var_os("APPDATA").unwrap_or_default().into()
+}
+
+pub fn german() -> bool {
+    use windows_sys::Win32::Globalization::{GetUserDefaultLangID, GetUserDefaultUILanguage};
+    // an English Windows with German dates and numbers belongs to someone who reads German
+    // SAFETY: both take nothing and only return a number; the lower ten bits are the language, 7 is German
+    unsafe { [GetUserDefaultUILanguage(), GetUserDefaultLangID()].iter().any(|l| l & 0x3FF == 7) }
+}
+
+/// Segoe comes with Windows: text, bold text and signs.
+pub fn font(family: &str) -> Option<Vec<u8>> {
+    let dir =
+        std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into())).join("Fonts");
+    let files: &[&str] = match family {
+        "text" => &["segoeui.ttf"],
+        "bold" => &["seguisb.ttf", "segoeuib.ttf"],
+        _ => &["SegoeIcons.ttf", "segmdl2.ttf"],
+    };
+    files.iter().find_map(|f| std::fs::read(dir.join(f)).ok())
 }
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -133,6 +154,12 @@ mod tests {
         let all = drives();
         let c = all.iter().find(|d| std::env::var("SystemDrive").is_ok_and(|s| d.path.starts_with(&s))).unwrap();
         assert!(c.local && c.total > c.free && !c.system.is_empty());
+    }
+
+    #[test]
+    fn paths_from_outside() {
+        assert!(is_drive("C:\\") && is_drive("d:") && !is_drive("C:\\Windows") && !is_drive("\\\\a") && !is_drive(""));
+        assert_eq!([tidy("c:"), tidy(" \"D:/a b/\" "), tidy("d:\\")], ["C:\\", "D:\\a b", "D:\\"]);
     }
 
     #[test]

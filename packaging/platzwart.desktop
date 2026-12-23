@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Platzwart
+Comment=Shows which files and folders take up the most space
+Comment[de]=Zeigt, welche Dateien und Ordner am meisten Platz belegen
+Exec=platzwart %f
+Icon=platzwart
+Categories=System;Filesystem;Utility;
+Keywords=disk;space;usage;Speicherplatz;Festplatte;
+Terminal=false
+StartupNotify=true

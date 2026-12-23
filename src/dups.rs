@@ -1,7 +1,7 @@
 //! Finds files with the same content: first by size, then by their beginning, at last by all of it.
 
 use crate::scan::long_path;
-use crate::tree::{LINK, Tree};
+use crate::tree::{JUNCTION, LINK, Tree};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::io::Read;
@@ -40,12 +40,12 @@ pub struct Job {
 type File = (u32, PathBuf);
 
 pub fn start(tree: &Tree, at_least: u64, wake: impl Fn() + Send + 'static) -> Job {
-    // further names of the same file take up nothing, and files of which nothing lies here would have to be downloaded
+    // further names of the same file take up nothing, a link is not the file it leads to, and files of which nothing lies here would have to be downloaded
     let mut list: Vec<u32> = tree
         .files()
         .filter(|&i| {
             let n = tree.node(i);
-            n.size >= at_least.max(1) && !n.is(LINK) && (n.alloc > 0 || n.size < 4096)
+            n.size >= at_least.max(1) && !n.is(LINK | JUNCTION) && (n.alloc > 0 || n.size < 4096)
         })
         .collect();
     list.par_sort_unstable_by_key(|&i| (tree.node(i).size, i));

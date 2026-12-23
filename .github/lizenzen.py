@@ -1,4 +1,4 @@
-"""Schreibt die Lizenztexte aller verwendeten Bibliotheken nach stdout."""
+"""Schreibt die Lizenztexte aller verwendeten Bibliotheken und der Symbolschrift nach stdout."""
 import json
 import pathlib
 import subprocess
@@ -6,7 +6,7 @@ import sys
 
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 meta = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1"]))
-texte = {}
+texte = {pathlib.Path("packaging/symbole-LICENSE.txt").read_text("utf-8").strip(): ["Symbole Phosphor"]}
 print("Platzwart enthält folgende Bibliotheken. Die Lizenztexte stehen darunter.")
 print("Liegt einer Bibliothek kein eigener Text bei, steht er im angegebenen Repository.\n")
 for p in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):

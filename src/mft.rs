@@ -2,8 +2,9 @@
 //! reads it and decodes it at once, so decoding never waits for a single thread. Pieces without a single file in use are
 //! left out: a table only ever grows, and after much deleting most of it is empty. Needs administrator rights.
 
-use crate::scan::{Progress, ioctl, seconds, spins};
+use crate::scan::Progress;
 use crate::tree::{DIR, HIDDEN, JUNCTION, LINK, NONE, Node, Part, Tree};
+use crate::walk::{ioctl, seconds, spins};
 use rayon::prelude::*;
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;

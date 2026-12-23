@@ -14,13 +14,6 @@ pub fn german() -> bool {
     GERMAN.load(Relaxed)
 }
 
-pub fn system_german() -> bool {
-    use windows_sys::Win32::Globalization::{GetUserDefaultLangID, GetUserDefaultUILanguage};
-    // an English Windows with German dates and numbers belongs to someone who reads German
-    // SAFETY: both take nothing and only return a number; the lower ten bits are the language, 7 is German
-    unsafe { [GetUserDefaultUILanguage(), GetUserDefaultLangID()].iter().any(|l| l & 0x3FF == 7) }
-}
-
 pub fn t<'a>(de: &'a str, en: &'a str) -> &'a str {
     if german() { de } else { en }
 }
@@ -129,7 +122,8 @@ pub fn pal(ui: &egui::Ui) -> &'static Pal {
     if ui.visuals().dark_mode { &DARK } else { &LIGHT }
 }
 
-/// Icons of the font that comes with Windows (Segoe Fluent Icons, in Windows 10 Segoe MDL2 Assets).
+/// Icons of the font that comes with Windows (Segoe Fluent Icons, in Windows 10 Segoe MDL2 Assets). For Linux,
+/// `packaging/symbole.ttf` has those of Phosphor in the same places; a new one must be put in there first.
 pub mod icon {
     pub const FOLDER: char = '\u{E8B7}';
     pub const FOLDER_OPEN: char = '\u{E838}';
@@ -168,21 +162,14 @@ pub fn title(text: impl Into<String>, size: f32) -> RichText {
 
 pub fn set_up(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let dir =
-        std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into())).join("Fonts");
     let usual = fonts.families[&FontFamily::Proportional].clone();
-    let wanted: [(&str, &[&str]); 3] = [
-        ("text", &["segoeui.ttf"]),
-        ("bold", &["seguisb.ttf", "segoeuib.ttf"]),
-        ("icons", &["SegoeIcons.ttf", "segmdl2.ttf"]),
-    ];
-    for (family, files) in wanted {
+    for name in ["text", "bold", "icons"] {
         let mut list = usual.clone();
-        if let Some(data) = files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()) {
-            fonts.font_data.insert(family.into(), Arc::new(egui::FontData::from_owned(data)));
-            list.insert(0, family.into());
+        if let Some(data) = crate::sys::font(name) {
+            fonts.font_data.insert(name.into(), Arc::new(egui::FontData::from_owned(data)));
+            list.insert(0, name.into());
         }
-        let family = if family == "text" { FontFamily::Proportional } else { FontFamily::Name(family.into()) };
+        let family = if name == "text" { FontFamily::Proportional } else { FontFamily::Name(name.into()) };
         fonts.families.insert(family, list);
     }
     ctx.set_fonts(fonts);

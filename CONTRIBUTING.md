@@ -1,6 +1,6 @@
 # Entwickeln
 
-Gebraucht werden [Rust](https://rustup.rs) (die Version steht in `rust-toolchain.toml`) und die C++-Build-Tools von Visual Studio.
+Gebraucht werden [Rust](https://rustup.rs) (die Version steht in `rust-toolchain.toml`) und unter Windows die C++-Build-Tools von Visual Studio.
 
 ```
 cargo run            # starten
@@ -9,11 +9,11 @@ cargo fmt
 cargo clippy --all-targets -- -D warnings
 ```
 
-Für Bilder der Oberfläche: `platzwart --scan C:\Ordner --screenshot bild.png`, wahlweise mit `--show files`, `dups`, `light`, `about`, `update` oder `delete`.
+Für Bilder der Oberfläche: `platzwart --scan Ordner --screenshot bild.png`, wahlweise mit `--show files`, `dups`, `light`, `about`, `update` oder `delete`.
 
 ## Prüfungen
 
-- **Build** (`.github/workflows/release.yml`): Format, Clippy, Tests, Installer und dessen Probelauf, bei jedem PR und Push auf `main`.
+- **Build** (`.github/workflows/release.yml`): Format, Clippy und Tests auf Windows und Linux, dazu alle Pakete mit Probelauf, bei jedem PR und Push auf `main`.
 - **SonarQube**: `pwsh tools/sonar.ps1`, braucht Docker und Node, läuft auf dem eigenen Rechner.
 - **Renovate** sammelt Updates einmal im Monat. Sicherheitsupdates kommen sofort.
 

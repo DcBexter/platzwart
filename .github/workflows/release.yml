@@ -21,7 +21,11 @@ env:
 
 jobs:
   testen:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
@@ -46,7 +50,12 @@ jobs:
           cargo test --locked
 
   bauen:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        # das älteste System legt die Mindestversion von glibc fest (2.35: Ubuntu 22.04, Debian 12)
+        os: [windows-2025, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
       run:
@@ -62,18 +71,19 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME passt nicht zu Version $version in Cargo.toml"; exit 1
           fi
           grep -qF "## Neu in $version" packaging/neuerungen.md || { echo "::error::Neuerungen für $version fehlen"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          mkdir dist
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
-      - name: Verpacken
+      - name: Installer bauen (Windows)
+        if: runner.os == 'Windows'
         run: |
-          mkdir dist
           cp target/release/platzwart.exe dist/Platzwart.exe
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" .github/installer.iss
-          python .github/lizenzen.py > dist/LIZENZEN.txt
-          cd dist && sha256sum * > SHA256SUMS.txt
-      - name: Installieren, starten, entfernen
+      - name: Installieren, starten, entfernen (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 5
         run: |
@@ -93,9 +103,30 @@ jobs:
           if ($app.ExitCode) { throw "Exit: $($app.ExitCode)" }
           Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
           if (Test-Path "$dir\Platzwart.exe") { throw 'Deinstallation unvollständig' }
+      - name: Pakete bauen (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends rpm
+          # die Texte gelten für beide Systeme
+          python3 .github/lizenzen.py > dist/LIZENZEN.txt
+          sh packaging/linux.sh "$VERSION"
+      # Laufen die Pakete hier, auf dem ältesten Debian und auf Fedora?
+      - name: Installieren, starten, entfernen (Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: |
+          try() { docker run --rm -v "$PWD/dist:/p:ro" "$1" sh -exc "$2
+            xvfb-run -a platzwart --scan /usr/share --screenshot /tmp/start.png
+            test -s /tmp/start.png
+            $3
+            ! command -v platzwart"; }
+          apt='export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -qy xvfb xauth /p/*.deb >/dev/null'
+          try ubuntu:22.04 "$apt" 'apt-get remove -qy platzwart'
+          try debian:12 "$apt" 'apt-get remove -qy platzwart'
+          try fedora:latest 'dnf install -qy xorg-x11-server-Xvfb /p/*.rpm' 'dnf remove -qy platzwart'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Platzwart
+          name: Platzwart-${{ runner.os }}
           path: dist/*
           if-no-files-found: error
           retention-days: 7
@@ -120,7 +151,9 @@ jobs:
           merge-multiple: true
       # Die Dateinamen bleiben von Version zu Version gleich: README und Update-Funktion verweisen darauf.
       - name: Release veröffentlichen
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Platzwart $GITHUB_REF_NAME" --notes-file packaging/neuerungen.md --generate-notes
+        run: |
+          (cd dist && sha256sum * > ../SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" dist/* SHA256SUMS.txt --verify-tag --title "Platzwart $GITHUB_REF_NAME" --notes-file packaging/neuerungen.md --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -4,7 +4,6 @@
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
 pub const NONE: u32 = u32::MAX;
@@ -18,7 +17,7 @@ pub const JUNCTION: u8 = 4;
 pub const GONE: u8 = 8;
 /// hidden or system
 pub const HIDDEN: u8 = 16;
-/// Windows did not let us look into this folder
+/// the system did not let us look into this folder
 pub const DENIED: u8 = 32;
 
 #[derive(Clone, Copy, Default)]
@@ -51,6 +50,12 @@ impl Node {
     }
 }
 
+/// What names are made of in the system.
+#[cfg(windows)]
+pub type Unit = u16;
+#[cfg(not(windows))]
+pub type Unit = u8;
+
 /// What a scanner collects. `parent` counts from the start of this part, or is whatever the scanner puts there itself.
 #[derive(Default)]
 pub struct Part {
@@ -59,7 +64,7 @@ pub struct Part {
 }
 
 impl Part {
-    pub fn add(&mut self, name: &[u16], node: Node) {
+    pub fn add(&mut self, name: &[Unit], node: Node) {
         let start = self.names.len();
         push_name(&mut self.names, name);
         self.nodes.push(Node { name: start as u32, name_len: (self.names.len() - start) as u16, ..node });
@@ -72,6 +77,7 @@ impl Part {
         }
     }
 
+    #[cfg(windows)]
     pub fn set_name(&mut self, at: usize, name: &[u16]) {
         let start = self.names.len();
         push_name(&mut self.names, name);
@@ -80,8 +86,15 @@ impl Part {
     }
 }
 
+/// Any bytes can be a name, and they are kept as they are.
+#[cfg(not(windows))]
+fn push_name(out: &mut Vec<u8>, name: &[u8]) {
+    out.extend_from_slice(name);
+}
+
 /// Windows names can hold halves of characters no text may have. They are kept as three bytes (WTF-8), so that a path
 /// always leads back to its file.
+#[cfg(windows)]
 fn push_name(out: &mut Vec<u8>, name: &[u16]) {
     if name.iter().all(|&c| c < 128) {
         return out.extend(name.iter().map(|&c| c as u8));
@@ -97,6 +110,7 @@ fn push_name(out: &mut Vec<u8>, name: &[u16]) {
     }
 }
 
+#[cfg(windows)]
 fn wide(name: &[u8], out: &mut Vec<u16>) {
     if let Ok(s) = std::str::from_utf8(name) {
         return out.extend(s.encode_utf16());
@@ -310,6 +324,19 @@ impl Tree {
         c
     }
 
+    #[cfg(not(windows))]
+    pub fn path_of(&self, id: u32) -> PathBuf {
+        let mut path = self.path.clone().into_bytes();
+        for &p in &self.chain(id)[1..] {
+            if path.last() != Some(&b'/') {
+                path.push(b'/');
+            }
+            path.extend_from_slice(self.name_bytes(p));
+        }
+        <OsString as std::os::unix::ffi::OsStringExt>::from_vec(path).into()
+    }
+
+    #[cfg(windows)]
     pub fn path_of(&self, id: u32) -> PathBuf {
         let mut w: Vec<u16> = self.path.encode_utf16().collect();
         for &p in &self.chain(id)[1..] {
@@ -318,7 +345,7 @@ impl Tree {
             }
             wide(self.name_bytes(p), &mut w);
         }
-        OsString::from_wide(&w).into()
+        <OsString as std::os::windows::ffi::OsStringExt>::from_wide(&w).into()
     }
 
     /// Whether `id` lies in `folder`, or is it.
@@ -508,8 +535,21 @@ pub fn gather(total: usize, parts: Vec<(Vec<Block>, Part)>) -> Part {
 pub mod tests {
     use super::*;
 
-    pub fn w(s: &str) -> Vec<u16> {
+    #[cfg(windows)]
+    pub fn w(s: &str) -> Vec<Unit> {
         s.encode_utf16().collect()
+    }
+    #[cfg(not(windows))]
+    pub fn w(s: &str) -> Vec<Unit> {
+        s.into()
+    }
+
+    /// A whole drive.
+    pub const TOP: &str = if cfg!(windows) { "C:\\" } else { "/" };
+
+    /// `a/b` on it, as the system writes it.
+    pub fn on_top(rest: &str) -> String {
+        format!("{TOP}{}", rest.replace('/', std::path::MAIN_SEPARATOR_STR))
     }
 
     /// root ─ a (x.TXT 10, sub ─ y.txt 5), b.bin 20
@@ -524,7 +564,7 @@ pub mod tests {
         p.add(&w("sub"), dir(1));
         p.add(&w("y.txt"), file(4, 5));
         p.add(&w("lost"), file(NONE, 99));
-        Tree::build(p, 0, "C:\\".into())
+        Tree::build(p, 0, TOP.into())
     }
 
     fn sums(t: &Tree, id: u32) -> (u64, u32, u32) {
@@ -539,7 +579,7 @@ pub mod tests {
         assert_eq!(sums(&t, 1), (15, 2, 1));
         assert_eq!(t.node(0).mtime, 20);
         assert_eq!(t.kids(0), [2, 1]);
-        assert_eq!(t.path_of(5), PathBuf::from("C:\\a\\sub\\y.txt"));
+        assert_eq!(t.path_of(5), PathBuf::from(on_top("a/sub/y.txt")));
         let txt = t.exts.iter().find(|e| e.name == ".txt").unwrap();
         assert_eq!((txt.alloc, txt.files), (15, 2));
         assert_eq!(t.files().count(), 3);
@@ -565,14 +605,15 @@ pub mod tests {
         let mut p = Part::default();
         p.add(&w("a"), Node { parent: NONE, flags: DIR, ..Default::default() });
         p.add(&w("new.bin"), Node { parent: 0, size: 100, alloc: 100, ..Default::default() });
-        t.replace(1, Tree::build(p, 0, "C:\\a".into()));
+        t.replace(1, Tree::build(p, 0, on_top("a")));
         assert_eq!(sums(&t, 0), (120, 2, 1));
         assert_eq!(t.kids(0), [1, 2]);
-        assert_eq!(t.path_of(t.kids(1)[0]), PathBuf::from("C:\\a\\new.bin"));
+        assert_eq!(t.path_of(t.kids(1)[0]), PathBuf::from(on_top("a/new.bin")));
         assert_eq!(t.exts.iter().find(|e| e.name == ".bin").unwrap().alloc, 120);
         assert_eq!(t.files().count(), 2);
     }
 
+    #[cfg(windows)]
     #[test]
     fn broken_names_lead_back_to_their_file() {
         let name = [b'a' as u16, 0xD800, 0xE9, 0xD83D, 0xDE00];
