@@ -1,0 +1,142 @@
+//! Finds files with the same content: first by size, then by their beginning, at last by all of it.
+
+use crate::scan::long_path;
+use crate::tree::{LINK, Tree};
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, mpsc};
+
+const HEAD: u64 = 64 << 10;
+
+#[derive(Default)]
+pub struct Progress {
+    pub read: AtomicU64,
+    pub total: AtomicU64,
+    pub stop: AtomicBool,
+}
+
+/// Files that are all the same.
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub size: u64,
+    pub ids: Vec<u32>,
+}
+
+impl Group {
+    /// What deleting all but one would bring.
+    pub fn spare(&self) -> u64 {
+        self.size * (self.ids.len() as u64).saturating_sub(1)
+    }
+}
+
+pub struct Job {
+    pub p: Arc<Progress>,
+    pub rx: mpsc::Receiver<Vec<Group>>,
+}
+
+type File = (u32, PathBuf);
+
+pub fn start(tree: &Tree, at_least: u64, wake: impl Fn() + Send + 'static) -> Job {
+    // further names of the same file take up nothing, and files of which nothing lies here would have to be downloaded
+    let mut list: Vec<u32> = tree
+        .files()
+        .filter(|&i| {
+            let n = tree.node(i);
+            n.size >= at_least.max(1) && !n.is(LINK) && (n.alloc > 0 || n.size < 4096)
+        })
+        .collect();
+    list.par_sort_unstable_by_key(|&i| (tree.node(i).size, i));
+    let same = list.chunk_by(|&a, &b| tree.node(a).size == tree.node(b).size).filter(|g| g.len() > 1);
+    let todo: Vec<(u64, Vec<File>)> =
+        same.map(|g| (tree.node(g[0]).size, g.iter().map(|&i| (i, tree.path_of(i))).collect())).collect();
+    let p = Arc::new(Progress::default());
+    let (tx, rx) = mpsc::channel();
+    let job = Job { p: p.clone(), rx };
+    std::thread::spawn(move || {
+        let _ = tx.send(find(todo, &p));
+        wake();
+    });
+    job
+}
+
+fn find(todo: Vec<(u64, Vec<File>)>, p: &Progress) -> Vec<Group> {
+    let sum = |v: &[(u64, Vec<File>)], most: u64| v.iter().map(|(s, f)| s.min(&most) * f.len() as u64).sum::<u64>();
+    p.total.store(sum(&todo, HEAD), Relaxed);
+    let mut close = split(todo, HEAD, p);
+    let (done, open): (Vec<_>, Vec<_>) = close.drain(..).partition(|g| g.0 <= HEAD);
+    p.total.fetch_add(sum(&open, u64::MAX), Relaxed);
+    let all = done.into_iter().chain(split(open, u64::MAX, p));
+    let mut all: Vec<Group> = all.map(|(size, f)| Group { size, ids: f.into_iter().map(|f| f.0).collect() }).collect();
+    all.sort_by_key(|g| std::cmp::Reverse(g.spare()));
+    all
+}
+
+/// Divides each group by the first `most` bytes of its files. Files that cannot be read drop out.
+fn split(todo: Vec<(u64, Vec<File>)>, most: u64, p: &Progress) -> Vec<(u64, Vec<File>)> {
+    todo.into_par_iter()
+        .flat_map_iter(|(size, files)| {
+            let sums: Vec<_> = files.par_iter().map(|f| sum_of(&f.1, most, p)).collect();
+            let mut by: HashMap<[u8; 32], Vec<File>> = HashMap::new();
+            for (f, s) in files.into_iter().zip(sums) {
+                if let Some((s, len)) = s
+                    && len == size.min(most)
+                {
+                    by.entry(s).or_default().push(f);
+                }
+            }
+            by.into_values().filter(|v| v.len() > 1).map(move |v| (size, v))
+        })
+        .collect()
+}
+
+fn sum_of(path: &std::path::Path, most: u64, p: &Progress) -> Option<([u8; 32], u64)> {
+    if p.stop.load(Relaxed) {
+        return None;
+    }
+    let mut f = std::fs::File::open(long_path(path)).ok()?.take(most);
+    let mut h = blake3::Hasher::new();
+    let mut buf = vec![0; HEAD as usize];
+    let mut len = 0;
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            return Some((*h.finalize().as_bytes(), len));
+        }
+        if p.stop.load(Relaxed) {
+            return None;
+        }
+        h.update(&buf[..n]);
+        len += n as u64;
+        p.read.fetch_add(n as u64, Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_same_content_counts() {
+        let dir = std::env::temp_dir().join(format!("platzwart-dups-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        let big = vec![7u8; 200_000];
+        let mut other = big.clone();
+        other[199_999] = 8;
+        for (name, data) in [("eins", &big), ("b/zwei", &big), ("anders", &other), ("b/drei", &big)] {
+            std::fs::write(dir.join(name), data).unwrap();
+        }
+        std::fs::write(dir.join("k1"), "gleich").unwrap();
+        std::fs::write(dir.join("k2"), "gleich").unwrap();
+        let (t, _) = crate::scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap();
+        let job = start(&t, 1, || {});
+        let found = job.rx.recv().unwrap();
+        assert_eq!(found.iter().map(|g| (g.size, g.ids.len())).collect::<Vec<_>>(), [(200_000, 3), (6, 2)]);
+        assert_eq!(found[0].spare(), 400_000);
+        assert_eq!(job.p.read.load(Relaxed), job.p.total.load(Relaxed));
+        assert_eq!(start(&t, 1000, || {}).rx.recv().unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
