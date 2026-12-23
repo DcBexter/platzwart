@@ -208,7 +208,8 @@ pub fn install(version: &str) -> Result<PathBuf, String> {
 fn install_package(kind: Kind, data: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let line: &[&str] = match kind {
-        Kind::Rpm => &["rpm", "-U", "--oldpackage", "--replacepkgs"],
+        // newer ones take only signed packages; this one is not, but its sum was compared with the one from GitHub
+        Kind::Rpm => &["rpm", "-U", "--oldpackage", "--replacepkgs", "--nosignature"],
         _ => &["apt-get", "install", "-y", "--allow-downgrades"],
     };
     // only this person may put something in there, and it must not exist yet

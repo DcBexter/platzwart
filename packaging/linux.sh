@@ -62,6 +62,7 @@ cp -a $root/usr %{buildroot}/
 /usr/share/icons/hicolor/scalable/apps/platzwart.svg
 %license /usr/share/doc/platzwart/copyright
 %doc /usr/share/doc/platzwart/LIZENZEN.txt
+%dir /usr/share/doc/platzwart
 SPEC
 rpmbuild -bb --quiet --target x86_64 --define "_topdir $root/top" \
   --define "_rpmdir $root/out" --define "_rpmfilename Platzwart-Linux-x86_64.rpm" \
