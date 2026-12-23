@@ -6,10 +6,12 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::Threading::{ProcessImageLoadPolicy, SetProcessMitigationPolicy};
 use windows_sys::Win32::UI::Shell::{
     IsUserAnAdmin, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
@@ -86,26 +88,80 @@ pub fn space(path: &str) -> Option<(u64, u64)> {
     (ok != 0).then_some((total, free))
 }
 
+/// What Windows says about the drive or share with this root, which ends with a backslash.
+fn drive(path: String, root: &str) -> Option<Drive> {
+    let (total, free) = space(root)?;
+    let root = wide(root);
+    let (mut label, mut system) = ([0u16; 261], [0u16; 64]);
+    // SAFETY: all texts end with 0, all buffers have the lengths given
+    let kind = unsafe {
+        let none = std::ptr::null_mut();
+        GetVolumeInformationW(root.as_ptr(), label.as_mut_ptr(), 261, none, none, none, system.as_mut_ptr(), 64);
+        GetDriveTypeW(root.as_ptr())
+    };
+    let text = |b: &[u16]| String::from_utf16_lossy(b.split(|&c| c == 0).next().unwrap_or_default());
+    // 4: a network drive
+    (total > 0).then(|| Drive { path, label: text(&label), system: text(&system), total, free, local: kind != 4 })
+}
+
 /// Can take seconds when a network drive does not answer.
 pub fn drives() -> Vec<Drive> {
     // SAFETY: takes nothing and returns one bit for each letter
     let bits = unsafe { GetLogicalDrives() };
+    let root = |i: u32| format!("{}:\\", (b'A' + i as u8) as char);
+    let mut all: Vec<(char, Drive)> = (0..26)
+        .filter(|i| bits >> i & 1 == 1)
+        .filter_map(|i| Some(((b'A' + i as u8) as char, drive(root(i), &root(i))?)))
+        .collect();
+    // Windows keeps the letters of network drives for each logon, and administrator rights are a logon of their own
+    if is_admin() {
+        all.extend(answering(saved_shares(bits)));
+        all.sort_by_key(|d| d.0);
+    }
+    all.into_iter().map(|d| d.1).collect()
+}
+
+/// The network drives this person has set up to come back at each logon, without the letters in `known`.
+fn saved_shares(known: u32) -> Vec<(char, String)> {
     let one = |i: u32| {
-        let path = format!("{}:\\", (b'A' + i as u8) as char);
-        let (total, free) = space(&path)?;
-        let root = wide(&path);
-        let (mut label, mut system) = ([0u16; 261], [0u16; 64]);
-        // SAFETY: all texts end with 0, all buffers have the lengths given
-        let kind = unsafe {
-            let none = std::ptr::null_mut();
-            GetVolumeInformationW(root.as_ptr(), label.as_mut_ptr(), 261, none, none, none, system.as_mut_ptr(), 64);
-            GetDriveTypeW(root.as_ptr())
+        let letter = (b'A' + i as u8) as char;
+        let mut path = [0u16; 1024];
+        let mut len = size_of_val(&path) as u32;
+        // SAFETY: the texts end with 0, the buffer has the length given
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                wide(format!("Network\\{letter}")).as_ptr(),
+                wide("RemotePath").as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                path.as_mut_ptr().cast(),
+                &mut len,
+            )
         };
-        let text = |b: &[u16]| String::from_utf16_lossy(b.split(|&c| c == 0).next().unwrap_or_default());
-        // 4: a network drive
-        (total > 0).then(|| Drive { path, label: text(&label), system: text(&system), total, free, local: kind != 4 })
+        let path = String::from_utf16_lossy(path.split(|&c| c == 0).next()?);
+        (r == 0 && path.starts_with(r"\\")).then(|| (letter, path.trim_end_matches('\\').to_string()))
     };
-    (0..26).filter(|i| bits >> i & 1 == 1).filter_map(one).collect()
+    (0..26).filter(|i| known >> i & 1 == 0).filter_map(one).collect()
+}
+
+/// Asks all shares at once. One that is switched off must not keep the other drives waiting.
+fn answering(shares: Vec<(char, String)>) -> Vec<(char, Drive)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (letter, path) in shares {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let root = format!("{path}\\");
+            if let Some(mut d) = drive(path, &root) {
+                // the letter is what people know, but only the path works here
+                d.label = format!("{letter}: {}", d.label).trim_end().into();
+                let _ = tx.send((letter, d));
+            }
+        });
+    }
+    drop(tx);
+    let end = Instant::now() + Duration::from_secs(4);
+    std::iter::from_fn(|| rx.recv_timeout(end.saturating_duration_since(Instant::now())).ok()).collect()
 }
 
 pub fn is_admin() -> bool {
@@ -177,6 +233,12 @@ mod tests {
         let all = drives();
         let c = all.iter().find(|d| std::env::var("SystemDrive").is_ok_and(|s| d.path.starts_with(&s))).unwrap();
         assert!(c.local && c.total > c.free && !c.system.is_empty());
+    }
+
+    #[test]
+    fn saved_shares_only_for_free_letters() {
+        assert!(saved_shares(u32::MAX).is_empty());
+        assert!(saved_shares(0).iter().all(|(_, p)| p.starts_with(r"\\") && !p.ends_with('\\')));
     }
 
     #[test]
