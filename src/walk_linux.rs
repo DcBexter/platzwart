@@ -23,6 +23,11 @@ fn spins(dev: u64) -> bool {
     ["queue", "../queue"].iter().any(|q| std::fs::read(format!("{at}/{q}/rotational")).is_ok_and(|b| b == b"1\n"))
 }
 
+/// The same for the drive a path lies on.
+pub fn spinning(path: &str) -> bool {
+    Path::new(path).metadata().is_ok_and(|m| spins(m.dev()))
+}
+
 /// Folders on another file system that belong to this drive all the same: the subvolumes of btrfs, each of which is
 /// mounted by itself. Snapshots do not, they show the same files again.
 fn same_drive(all: Vec<Mount>, root: &Path) -> HashSet<PathBuf> {
@@ -58,7 +63,7 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     let dev = root.metadata().map_err(|e| e.to_string())?.dev();
     std::fs::read_dir(&root).map_err(|e| e.to_string())?;
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-    let threads = if spins(dev) { 4 } else { cpus.clamp(4, 64) };
+    let threads = if spinning(path) { 4 } else { cpus.clamp(4, 64) };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;
     let all = mounts();
     let w = Walk {

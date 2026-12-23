@@ -93,11 +93,16 @@ jobs:
           foreach ($place in 'Desktop', 'Programs') {
             if (!(Test-Path (Join-Path ([Environment]::GetFolderPath($place)) 'Platzwart.lnk'))) { throw "Verknüpfung fehlt: $place" }
           }
+          # Bibliotheken neben dem Programm darf es nicht laden: es läuft oft mit Administratorrechten
+          'dxgi', 'glu32', 'umpdc' | ForEach-Object { Copy-Item "$env:SystemRoot\System32\$_.dll" $dir }
           $app = Start-Process "$dir\Platzwart.exe" -PassThru
           $null = $app.Handle # sonst bleibt ExitCode leer
           for ($i = 0; $i -lt 60 -and !$app.HasExited -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $app.Refresh() }
           if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw "Kein Fenster, Exit: $($app.ExitCode)" }
           Start-Sleep 5
+          $app.Refresh()
+          $own = $app.Modules.FileName -like "$dir\*.dll"
+          if ($own) { throw "Aus dem Programmordner geladen: $own" }
           $null = $app.CloseMainWindow()
           if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
           if ($app.ExitCode) { throw "Exit: $($app.ExitCode)" }

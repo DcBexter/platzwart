@@ -60,6 +60,11 @@ pub fn spins(volume: &File) -> bool {
     ioctl(volume, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut d).is_ok() && d.IncursSeekPenalty
 }
 
+/// The same for the drive a path lies on.
+pub fn spinning(path: &str) -> bool {
+    path.get(..2).is_some_and(|d| OpenOptions::new().access_mode(0).open(format!(r"\\.\{d}")).is_ok_and(|v| spins(&v)))
+}
+
 /// `f` may be opened for overlapped reading, but nothing else may be going on with it.
 pub fn ioctl<I, O>(f: &File, code: u32, input: &I, output: &mut O) -> std::io::Result<u32> {
     let (mut n, mut o) = (0, OVERLAPPED::default());
@@ -148,11 +153,8 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
         .open(long_path(Path::new(path)))
         .map_err(|e| e.to_string())?;
     let (ntfs, cluster) = volume_of(path);
-    let spinning = path
-        .get(..2)
-        .is_some_and(|d| OpenOptions::new().access_mode(0).open(format!(r"\\.\{d}")).is_ok_and(|v| spins(&v)));
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-    let threads = if spinning { 4 } else { cpus.clamp(4, 64) };
+    let threads = if spinning(path) { 4 } else { cpus.clamp(4, 64) };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;
     let w =
         Walk { p, next: AtomicU32::new(1), locals: (0..threads).map(|_| Default::default()).collect(), ntfs, cluster };

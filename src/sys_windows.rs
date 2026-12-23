@@ -9,6 +9,8 @@ use std::process::Command;
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
+use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+use windows_sys::Win32::System::Threading::{ProcessImageLoadPolicy, SetProcessMitigationPolicy};
 use windows_sys::Win32::UI::Shell::{
     IsUserAnAdmin, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
 };
@@ -17,16 +19,35 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 /// Whether the program can ask for administrator rights itself.
 pub const CAN_ELEVATE: bool = true;
 
+/// Takes libraries only from Windows itself. Otherwise one that lies beside the program, as in the folder for downloads,
+/// would run along with administrator rights. `build.rs` does the same for those loaded before `main`.
+pub fn only_system_libraries() {
+    // PreferSystem32Images, also for the libraries that other libraries bring along
+    let prefer = 4u32;
+    // SAFETY: one takes only a number, the other a number with its size
+    unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+        SetProcessMitigationPolicy(ProcessImageLoadPolicy, (&raw const prefer).cast(), size_of_val(&prefer));
+    }
+}
+
 /// `C:\` for a whole drive.
 pub fn is_drive(path: &str) -> bool {
     let b = path.as_bytes();
     (b.len() == 2 || b.len() == 3 && b[2] == b'\\') && b[1] == b':' && b[0].is_ascii_alphabetic()
 }
 
-/// A path as a person or another program gives it, the way the rest of the program wants it.
+/// A path as a person or another program gives it, the way the rest of the program wants it: whole, without links and short
+/// names (`C:\PROGRA~1`), so that what must not be deleted is recognized.
 pub fn tidy(path: &str) -> String {
     let path = path.trim().trim_matches('"').replace('/', "\\");
-    if is_drive(&path) { format!("{}:\\", path[..1].to_uppercase()) } else { path.trim_end_matches('\\').into() }
+    if is_drive(&path) {
+        return format!("{}:\\", path[..1].to_uppercase());
+    }
+    let full = std::fs::canonicalize(&path).ok().and_then(|p| p.to_str()?.strip_prefix(r"\\?\").map(str::to_string));
+    // what lies on the network keeps its letter
+    let full = full.filter(|p| p.as_bytes().get(1) == Some(&b':'));
+    full.unwrap_or_else(|| path.trim_end_matches('\\').into())
 }
 
 /// Where the settings of all programs lie.
@@ -118,7 +139,9 @@ fn quoted(path: &str) -> String {
 }
 
 fn explorer(arg: String) -> std::io::Result<()> {
-    Command::new("explorer.exe").raw_arg(arg).spawn().map(drop)
+    // with its whole path, or one beside the program would come first
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    Command::new(Path::new(&windows).join("explorer.exe")).raw_arg(arg).spawn().map(drop)
 }
 
 /// Shows an entry in its folder.
@@ -160,6 +183,8 @@ mod tests {
     fn paths_from_outside() {
         assert!(is_drive("C:\\") && is_drive("d:") && !is_drive("C:\\Windows") && !is_drive("\\\\a") && !is_drive(""));
         assert_eq!([tidy("c:"), tidy(" \"D:/a b/\" "), tidy("d:\\")], ["C:\\", "D:\\a b", "D:\\"]);
+        let windows = std::env::var("SystemRoot").unwrap();
+        assert!(tidy(&format!(r"{windows}\System32\..")).eq_ignore_ascii_case(&windows));
     }
 
     #[test]

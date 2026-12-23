@@ -53,6 +53,8 @@ fn measure(path: &str, file: &str) -> std::io::Result<()> {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    sys::only_system_libraries();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()).collect();
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     if let (Some(path), Some(file)) = (after("--measure"), after("--to")) {

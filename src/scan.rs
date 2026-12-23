@@ -1,7 +1,8 @@
 //! Reads a drive or folder. Whole NTFS drives come from their file table (`mft`), everything else folder by folder (`walk`).
 
+pub use crate::sys::is_drive;
 use crate::tree::Tree;
-pub use crate::{sys::is_drive, walk::long_path};
+pub use crate::walk::{long_path, spinning};
 #[cfg(windows)]
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
