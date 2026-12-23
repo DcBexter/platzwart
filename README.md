@@ -1,4 +1,4 @@
-<h1 align="center"><img src="packaging/logo.svg" alt="Platzwart" width="800"></h1>
+<h1 align="center"><img src="packaging/logo.png" alt="Platzwart" width="800"></h1>
 
 <p align="center">
 <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DcBexter/platzwart?label=Version" alt="Version"></a>
@@ -8,12 +8,27 @@
 <a href="https://ko-fi.com/DcBexter"><img src="https://img.shields.io/badge/Ko--fi-unterst%C3%BCtzen-FF5E5B?logo=kofi&amp;logoColor=white" alt="Ko-fi"></a>
 </p>
 
-<p align="center"><b>Zeigt, welche Dateien und Ordner am meisten Platz belegen</b><br>
+<p align="center"><b>Zeigt in Sekunden, welche Dateien und Ordner am meisten Platz belegen</b><br>
 Für Windows und Linux, auf Deutsch und Englisch, kostenlos und ohne Anmeldung</p>
 
 <p align="center"><img src="packaging/bildschirm.png" alt="Ordnerliste und Kachelkarte eines Laufwerks" width="800"></p>
 
 Platzwart liest ein Laufwerk ein und zeigt als Liste und als Karte, was darauf wie viel Platz belegt. Was davon weg kann, entscheiden Sie: Das Programm löscht nichts von selbst und verwendet keine KI.
+
+## Außerordentlich schnell
+
+Platzwart ist in Rust geschrieben und nutzt alle Kerne des Prozessors. Gemessen auf einem Ryzen 9 9950X3D mit zwei gewöhnlichen SATA-SSDs (Samsung 860 EVO), Ordner für Ordner gelesen und ohne Administratorrechte:
+
+| Laufwerk | Erstes Einlesen | Erneutes Einlesen |
+|---|---|---|
+| 620.000 Dateien, 930 GB | 2,2 s | 0,3 s |
+| 3,1 Millionen Dateien, 700 GB | 17 s | 4 bis 9 s |
+
+- **Dateitabelle statt Ordner:** Mit Administratorrechten liest das Programm bei NTFS-Laufwerken direkt die Dateitabelle. Das ist der schnellste Weg und in den Zahlen oben noch nicht enthalten.
+- **Suchen ohne Warten:** Ein Name ist unter 2,4 Millionen Dateien in etwa einer Hundertstelsekunde gefunden.
+- **Immer bedienbar:** Das Fenster reagiert auch, während Duplikate gesucht oder Dateien gelöscht werden.
+
+Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner ab. Die gebrauchte Zeit steht nach dem Einlesen rechts oben im Fenster.
 
 ## Herunterladen
 
@@ -27,7 +42,7 @@ Platzwart liest ein Laufwerk ein und zeigt als Liste und als Karte, was darauf w
 
 1. Laufwerk oder Ordner wählen. Bei ganzen Laufwerken fragt Windows nach Administratorrechten: Damit liest das Programm die Dateitabelle direkt.
 2. In der Liste oder auf der Kachelkarte nachsehen, was viel Platz belegt. Jede Kachel ist eine Datei, ihre Größe der belegte Platz, ihre Farbe der Dateityp.
-3. Was Sie nicht mehr brauchen, anklicken und mit **Papierkorb** (Entf) oder **Löschen** (Umschalt+Entf) entfernen.
+3. Was Sie nicht mehr brauchen, anklicken und mit **Papierkorb** (Entf) oder **Löschen** (Umschalt+Entf) entfernen. Das lässt sich unten im Fenster abbrechen, was schon gelöscht ist, bleibt gelöscht.
 
 ## Gut zu wissen
 
