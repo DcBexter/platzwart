@@ -4,7 +4,7 @@
 use crate::scan::{self, Drive};
 use crate::text::{bytes, count, decimal, files, freed_note, t};
 use crate::tree::{DENIED, GONE, NONE, Tree};
-use crate::{Read, Scan, bar, clean, entry_name, folder_of, harmless, largest, part, percent, summary, sys};
+use crate::{News, Read, Scan, bar, clean, entry_name, folder_of, harmless, largest, part, percent, summary, sys};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
@@ -48,13 +48,17 @@ struct Tui {
     ask: Option<u32>,
     job: Option<clean::Job>,
     quit: bool,
+    news: News,
     /// what was there before must be drawn anew
     stale: bool,
 }
 
-pub fn run(path: Option<String>, by_file: bool) -> io::Result<()> {
+/// Gives back what became known about a newer version.
+pub fn run(path: Option<String>, by_file: bool, news: News) -> io::Result<News> {
     let mut term = ratatui::try_init()?;
-    let done = Tui::new(path, by_file).go(&mut term);
+    let mut tui = Tui::new(path, by_file);
+    tui.news = news;
+    let done = tui.go(&mut term);
     ratatui::restore();
     done
 }
@@ -67,7 +71,7 @@ impl Tui {
         s
     }
 
-    fn go(mut self, term: &mut DefaultTerminal) -> io::Result<()> {
+    fn go(mut self, term: &mut DefaultTerminal) -> io::Result<News> {
         loop {
             if std::mem::take(&mut self.stale) {
                 term.clear()?;
@@ -75,10 +79,11 @@ impl Tui {
             term.draw(|f| self.draw(f))?;
             if self.quit && self.job.is_none() {
                 // millions of entries need not be put away one by one when the program ends anyway
+                let news = std::mem::take(&mut self.news);
                 std::mem::forget(self);
-                return Ok(());
+                return Ok(news);
             }
-            let busy = self.scan.is_some() || self.job.is_some() || self.drives_rx.is_some();
+            let busy = self.scan.is_some() || self.job.is_some() || self.drives_rx.is_some() || self.news.rx.is_some();
             if event::poll(if busy { TICK } else { Duration::from_secs(3600) })?
                 && let Event::Key(k) = event::read()?
                 && k.kind != KeyEventKind::Release
@@ -98,6 +103,7 @@ impl Tui {
     // ---- what the background brings
 
     fn collect(&mut self) {
+        self.news.wait(Duration::ZERO);
         if let Some(d) = self.drives_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             (self.drives, self.drives_rx) = (d, None);
         }
@@ -361,6 +367,9 @@ impl Tui {
     fn head(&self) -> Line<'static> {
         let path = self.tree.as_ref().map(|t| harmless(&t.path_of(self.dir).display().to_string()));
         let mut l = Line::from(vec![" ".into(), "Platzwart".cyan().bold().not_dim(), " ".into()]);
+        if let Some(v) = &self.news.found {
+            l.push_span(format!("Update {v} ").yellow().bold().not_dim());
+        }
         if let Some(p) = path.filter(|_| !self.by_file && self.scan.as_ref().is_none_or(|s| s.into.is_some())) {
             l.push_span(format!("{p} ").bold().not_dim());
         }

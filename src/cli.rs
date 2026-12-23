@@ -15,11 +15,14 @@ mod text;
 mod tree;
 mod tui;
 #[allow(dead_code)]
+mod update;
+#[allow(dead_code)]
 #[cfg_attr(windows, path = "walk_windows.rs")]
 #[cfg_attr(not(windows), path = "walk_linux.rs")]
 mod walk;
 
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
@@ -40,13 +43,18 @@ struct Args {
 #[derive(Debug, PartialEq)]
 enum Asked {
     Run(Args),
+    Update,
     Help,
     Version,
 }
 
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
     let mut out = Args { path: None, list: false, files: false, most: 20 };
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
+    if args.next_if(|a| a == "update").is_some() {
+        // a folder of this name is `./update`
+        return args.next().map_or(Ok(Asked::Update), |a| Err(format!("{} {a}", t("Unbekannt:", "Unknown:"))));
+    }
     while let Some(a) = args.next() {
         match &*a {
             "-h" | "--help" => return Ok(Asked::Help),
@@ -73,6 +81,7 @@ fn help() -> &'static str {
         "Zeigt, welche Dateien und Ordner am meisten Platz belegen.
 
 Aufruf: platzwart-cli [Optionen] [Laufwerk oder Ordner]
+        platzwart-cli update     die neueste Version installieren
 
   -l, --list     nur eine kurze Liste ausgeben, ohne Bedienung
   -f, --files    die größten Dateien statt der Ordner
@@ -81,10 +90,12 @@ Aufruf: platzwart-cli [Optionen] [Laufwerk oder Ordner]
   -V, --version  Version
 
 Ohne Laufwerk oder Ordner erscheinen die Laufwerke zur Auswahl.
-Wird die Ausgabe umgeleitet, kommt immer die Liste.",
+Wird die Ausgabe umgeleitet, kommt immer die Liste.
+PLATZWART_NO_UPDATE_CHECK=1 schaltet die Suche nach Updates ab.",
         "Shows which files and folders take up the most space.
 
 Usage: platzwart-cli [options] [drive or folder]
+       platzwart-cli update     install the newest version
 
   -l, --list     only print a short list
   -f, --files    the largest files instead of the folders
@@ -93,7 +104,8 @@ Usage: platzwart-cli [options] [drive or folder]
   -V, --version  version
 
 Without a drive or folder you choose from the drives.
-When the output is redirected, it is always the list.",
+When the output is redirected, it is always the list.
+PLATZWART_NO_UPDATE_CHECK=1 switches off looking for updates.",
     )
 }
 
@@ -191,6 +203,91 @@ impl Scan {
     fn so_far(&self) -> String {
         format!("{} · {}", files(self.p.files.load(Relaxed) as u64), bytes(self.p.bytes.load(Relaxed)))
     }
+}
+
+/// When was looked for a newer version and which one was found.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Looked {
+    last: i64,
+    found: String,
+}
+
+/// Knows of a newer version, without anyone having to wait for it at the start.
+#[derive(Default)]
+struct News {
+    found: Option<String>,
+    rx: Option<mpsc::Receiver<Option<String>>>,
+}
+
+impl News {
+    fn look(window: &Settings) -> News {
+        let off = |k| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+        // with `sudo` the file would belong to the administrator, in the folder of the person
+        if window.no_update_look || off("PLATZWART_NO_UPDATE_CHECK") || off("SUDO_USER") {
+            return News::default();
+        }
+        let file = sys::settings_dir().join("cli.json");
+        let old: Looked = read_json(&file);
+        let now = chrono::Utc::now().timestamp();
+        let rx = update::due(old.last, now).then(|| {
+            let (tx, rx) = mpsc::channel();
+            let found = old.found.clone();
+            std::thread::spawn(move || {
+                let write = |found| {
+                    let _ = std::fs::create_dir_all(sys::settings_dir());
+                    let _ = serde_json::to_vec(&Looked { last: now, found }).map(|b| std::fs::write(&file, b));
+                };
+                // before the look: without the internet it must not hold up every start
+                write(found);
+                if let Ok(v) = update::look() {
+                    write(v.clone().unwrap_or_default());
+                    let _ = tx.send(v);
+                }
+            });
+            rx
+        });
+        News { found: Some(old.found).filter(|v| update::newer(v, update::VERSION)), rx }
+    }
+
+    /// Takes in the answer, if it comes in this time.
+    fn wait(&mut self, time: Duration) {
+        match self.rx.as_ref().map(|rx| rx.recv_timeout(time)) {
+            Some(Ok(v)) => (self.found, self.rx) = (v, None),
+            Some(Err(mpsc::RecvTimeoutError::Disconnected)) => self.rx = None,
+            _ => {}
+        }
+    }
+
+    fn tell(&self) {
+        if let Some(v) = &self.found {
+            let text = t("ist da. Installieren mit:", "is out. Install it with:");
+            eprintln!("\nPlatzwart {v} {text} platzwart-cli update");
+        }
+    }
+}
+
+/// What the terminal takes over from the settings of the window.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Settings {
+    language: String,
+    no_update_look: bool,
+}
+
+fn read_json<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn install_newest() -> Result<(), String> {
+    let Some(v) = update::look()? else {
+        println!("Version {} {}", update::VERSION, t("ist die neueste.", "is the newest one."));
+        return Ok(());
+    };
+    println!("{} {v} …", t("Lädt und installiert Version", "Loads and installs version"));
+    update::check(&update::install(&v)?)?;
+    println!("{} {v}.", t("Fertig, Platzwart ist jetzt Version", "Done, Platzwart is now version"));
+    Ok(())
 }
 
 /// Where the list goes. Without colours it is plain text for other programs, also without bars.
@@ -303,30 +400,41 @@ fn list(args: Args) -> Result<(), String> {
     }
 }
 
-fn run(mut args: Args) -> Result<(), String> {
+fn run(mut args: Args, window: &Settings) -> Result<(), String> {
     if let Some(p) = &mut args.path {
         *p = sys::tidy(p);
         if !Path::new(p).is_dir() {
             return Err(format!("{} {}", harmless(p), t("ist kein Ordner.", "is not a folder.")));
         }
     }
+    let person = io::stdout().is_terminal() && io::stderr().is_terminal();
+    let mut news = if person { News::look(window) } else { News::default() };
     if args.list || !io::stdout().is_terminal() || !io::stdin().is_terminal() {
-        return list(args);
+        list(args)?;
+        // the list is there already, and this happens every six hours at most
+        news.wait(Duration::from_secs(2));
+    } else {
+        news = tui::run(args.path, args.files, news).map_err(|e| e.to_string())?;
     }
-    tui::run(args.path, args.files).map_err(|e| e.to_string())
+    news.tell();
+    Ok(())
 }
 
 fn main() {
     #[cfg(windows)]
     sys::only_system_libraries();
-    text::set_german(sys::german());
+    update::clean_up();
+    let window: Settings = read_json(&sys::settings_dir().join("settings.json"));
+    text::set_german(match &*window.language {
+        "de" => true,
+        "en" => false,
+        _ => sys::german(),
+    });
     let (code, text) = match parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into())) {
         Ok(Asked::Help) => (0, help().into()),
         Ok(Asked::Version) => (0, concat!("platzwart-cli ", env!("CARGO_PKG_VERSION")).into()),
-        Ok(Asked::Run(args)) => match run(args) {
-            Ok(()) => (0, String::new()),
-            Err(e) => (1, e),
-        },
+        Ok(Asked::Run(args)) => run(args, &window).map_or_else(|e| (1, e), |()| (0, String::new())),
+        Ok(Asked::Update) => install_newest().map_or_else(|e| (1, e), |()| (0, String::new())),
         Err(e) => (2, format!("{e}\n\n{}", help())),
     };
     match code {
@@ -352,7 +460,8 @@ mod tests {
         assert_eq!(ask("-l D: --files -n 5"), args(Some("D:"), true, true, 5));
         assert_eq!(ask("-lf"), args(None, true, true, 20));
         assert_eq!((ask("x --help"), ask("-V")), (Ok(Asked::Help), Ok(Asked::Version)));
-        for wrong in ["-n", "-n 0", "-n x", "--weg", "a b"] {
+        assert_eq!((ask("update"), ask("./update -l")), (Ok(Asked::Update), args(Some("./update"), true, false, 20)));
+        for wrong in ["update x", "-n", "-n 0", "-n x", "--weg", "a b"] {
             assert!(ask(wrong).is_err(), "{wrong}");
         }
     }

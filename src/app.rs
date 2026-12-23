@@ -59,7 +59,7 @@ impl Default for Settings {
 }
 
 fn settings_file() -> PathBuf {
-    sys::settings_dir().join(if cfg!(windows) { NAME } else { "platzwart" }).join("settings.json")
+    sys::settings_dir().join("settings.json")
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

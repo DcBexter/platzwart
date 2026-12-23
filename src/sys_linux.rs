@@ -133,10 +133,10 @@ pub fn tidy(path: &str) -> String {
     full.unwrap_or_else(|| path.into())
 }
 
-/// Where the settings of all programs lie.
+/// Where the settings of this program lie.
 pub fn settings_dir() -> PathBuf {
     let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    own.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"))
+    own.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")).join("platzwart")
 }
 
 pub fn german() -> bool {

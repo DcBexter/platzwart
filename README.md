@@ -54,6 +54,7 @@ platzwart-cli               # Laufwerk wählen
 platzwart-cli D:\Fotos      # Ordner gleich einlesen
 platzwart-cli -l D:\Fotos   # nur eine kurze Liste ausgeben
 platzwart-cli -lf -n 50 D:\ # die 50 größten Dateien
+platzwart-cli update        # neueste Version installieren
 ```
 
 ```
@@ -66,14 +67,15 @@ platzwart-cli -lf -n 50 D:\ # die 50 größten Dateien
 
 - Wird die Ausgabe umgeleitet, kommt immer die Liste, ohne Farben und Balken.
 - Die Dateitabelle liest es in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann es nicht.
-- Duplikate, Kachelkarte und endgültiges Löschen gibt es nur im Fenster. Updates holt es nicht selbst.
+- Duplikate, Kachelkarte und endgültiges Löschen gibt es nur im Fenster.
+- Gibt es eine neue Version, sagt es Bescheid. Ein Update erneuert immer beide Programme, wenn sie im selben Ordner liegen, egal von welchem es ausgeht.
 
 ## Gut zu wissen
 
 - **Dateien** listet die größten Dateien auf und sucht nach Namen, auch mit `*` und `?`.
 - **Duplikate** vergleicht den Inhalt, nicht nur Name und Größe.
 - Systemordner und ganze Laufwerke lassen sich nicht aus Versehen löschen.
-- **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über** abschalten.
+- **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über** abschalten, das gilt auch für `platzwart-cli`. Ohne Fenster geht es mit der Umgebungsvariable `PLATZWART_NO_UPDATE_CHECK=1`.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove platzwart`, in Fedora mit `sudo dnf remove platzwart`, sonst die Programmdatei löschen. Die Einstellungen bleiben erhalten, sie liegen in `%APPDATA%\Platzwart`, unter Linux in `~/.config/platzwart`.
 
 ---
