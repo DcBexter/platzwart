@@ -193,8 +193,8 @@ fn about(app: &mut App, ui: &mut Ui, f: &mut Face) {
     });
     ui.add_space(6.0);
     ui.label(t(
-        "Findet die größten Dateien und Ordner und räumt sie weg.",
-        "Finds the largest files and folders and clears them away.",
+        "Zeigt, welche Dateien und Ordner am meisten Platz belegen.",
+        "Shows which files and folders take up the most space.",
     ));
     ui.add_space(4.0);
     egui::Grid::new("about").num_columns(2).spacing([20.0, 6.0]).show(ui, |ui| {

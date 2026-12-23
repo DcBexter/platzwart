@@ -2,8 +2,9 @@
 
 use crate::app::{Act, App, Dialog, MOST_ROWS, NAME, News, Settings, Sort, Tab};
 use crate::look::{Pal, bold, bytes, count, date, decimal, files, icon, icons, pal, t, title};
+use crate::scan::Drive;
 use crate::scan::Way;
-use crate::sys::Drive;
+use crate::sys;
 use crate::tree::{DENIED, HIDDEN, JUNCTION, LINK, NONE, Tree};
 use crate::treemap::FREE;
 use crate::update;
@@ -92,23 +93,8 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             let loaded = self.tree.is_some() && self.scan.is_none();
             let one = loaded && self.cur != NONE;
+            ui.menu_button(t("Datei", "File"), |ui| self.file_menu(ui, loaded));
             let acts = &mut self.acts;
-            ui.menu_button(t("Datei", "File"), |ui| {
-                for d in &self.drives {
-                    if ui.button(format!("{} {}", t("Einlesen:", "Read:"), drive_name(d))).clicked() {
-                        acts.push(Act::Scan(d.path.clone()));
-                    }
-                }
-                item(ui, acts, true, t("Ordner einlesen …", "Read a folder …"), "", || Act::PickFolder);
-                ui.separator();
-                item(ui, acts, loaded, t("Neu einlesen", "Read again"), "F5", || Act::Rescan);
-                item(ui, acts, loaded, t("Als CSV speichern …", "Save as CSV …"), "", || Act::Export);
-                ui.separator();
-                item(ui, acts, !self.admin, t("Als Administrator neu starten", "Restart as administrator"), "", || {
-                    Act::Admin
-                });
-                item(ui, acts, true, t("Beenden", "Exit"), "Alt+F4", || Act::Exit);
-            });
             ui.menu_button(t("Bearbeiten", "Edit"), |ui| {
                 entry_menu(ui, acts, one, None);
                 ui.separator();
@@ -137,6 +123,25 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.menu_right(ui));
         });
+    }
+
+    fn file_menu(&mut self, ui: &mut Ui, loaded: bool) {
+        let acts = &mut self.acts;
+        for d in &self.drives {
+            if ui.button(format!("{} {}", t("Einlesen:", "Read:"), drive_name(d))).clicked() {
+                acts.push(Act::Scan(d.path.clone()));
+            }
+        }
+        item(ui, acts, true, t("Ordner einlesen …", "Read a folder …"), "", || Act::PickFolder);
+        ui.separator();
+        item(ui, acts, loaded, t("Neu einlesen", "Read again"), "F5", || Act::Rescan);
+        item(ui, acts, loaded, t("Als CSV speichern …", "Save as CSV …"), "", || Act::Export);
+        ui.separator();
+        if sys::CAN_ELEVATE {
+            let name = t("Als Administrator neu starten", "Restart as administrator");
+            item(ui, acts, !self.admin, name, "", || Act::Admin);
+        }
+        item(ui, acts, true, t("Beenden", "Exit"), "Alt+F4", || Act::Exit);
     }
 
     fn menu_right(&mut self, ui: &mut Ui) {
@@ -293,7 +298,8 @@ impl App {
             );
             divider(ui);
             b(ui, icon::OPEN, t("Öffnen", "Open"), "", one, normal, Act::Open);
-            b(ui, icon::FOLDER_OPEN, "Explorer", t("Im Explorer zeigen", "Show in Explorer"), one, normal, Act::Show);
+            let name = if cfg!(windows) { "Explorer" } else { t("Ordner", "Folder") };
+            b(ui, icon::FOLDER_OPEN, name, show_name(), one, normal, Act::Show);
             b(
                 ui,
                 icon::COPY,
@@ -373,7 +379,9 @@ impl App {
         let lost = used.saturating_sub(found);
         if self.way == Way::Folders && !self.admin && lost > total / 100 {
             let text = format!("{} {}", bytes(lost), t("nicht lesbar", "not readable"));
-            if ui
+            if !sys::CAN_ELEVATE {
+                ui.label(RichText::new(text).color(pal(ui).warn));
+            } else if ui
                 .link(RichText::new(text).color(pal(ui).warn))
                 .on_hover_text(t("Als Administrator neu einlesen", "Read again as administrator"))
                 .clicked()
@@ -768,6 +776,14 @@ impl App {
 
 // ---- pieces
 
+fn show_name() -> &'static str {
+    if cfg!(windows) {
+        t("Im Explorer zeigen", "Show in Explorer")
+    } else {
+        t("Im Dateimanager zeigen", "Show in the file manager")
+    }
+}
+
 /// True when something was changed.
 fn view_menu(ui: &mut Ui, set: &mut Settings) -> bool {
     let mut changed = false;
@@ -777,29 +793,31 @@ fn view_menu(ui: &mut Ui, set: &mut Settings) -> bool {
     changed |= ui.checkbox(&mut set.free, t("Freier Speicher auf der Karte", "Free space on the map")).changed();
     ui.separator();
     for (key, name) in [
-        ("", t("Farben wie Windows", "Colours like Windows")),
+        ("", t("Farben wie im System", "Colours of the system")),
         ("light", t("Hell", "Light")),
         ("dark", t("Dunkel", "Dark")),
     ] {
         changed |= ui.radio_value(&mut set.theme, key.into(), name).changed();
     }
     ui.separator();
-    for (key, name) in [("", t("Sprache wie Windows", "Language like Windows")), ("de", "Deutsch"), ("en", "English")] {
+    for (key, name) in
+        [("", t("Sprache wie im System", "Language of the system")), ("de", "Deutsch"), ("en", "English")]
+    {
         changed |= ui.radio_value(&mut set.language, key.into(), name).changed();
     }
     ui.separator();
-    changed |= ui
-        .checkbox(
-            &mut set.ask_admin,
-            t("Für ganze Laufwerke Administratorrechte anfordern", "Ask for administrator rights for whole drives"),
-        )
-        .changed();
+    if sys::CAN_ELEVATE {
+        let name =
+            t("Für ganze Laufwerke Administratorrechte anfordern", "Ask for administrator rights for whole drives");
+        changed |= ui.checkbox(&mut set.ask_admin, name).changed();
+    }
     changed |=
         ui.checkbox(&mut set.ask_bin, t("Vor dem Papierkorb nachfragen", "Ask before using the recycle bin")).changed();
     changed
 }
 
 fn drive_name(d: &Drive) -> String {
+    // `C:` is what people know
     let letter = d.path.trim_end_matches('\\');
     if d.label.is_empty() { letter.into() } else { format!("{} ({letter})", d.label) }
 }
@@ -924,7 +942,7 @@ fn entry_menu(ui: &mut Ui, acts: &mut Vec<Act>, on: bool, dir: Option<u32>) {
     });
     ui.separator();
     item(ui, acts, on, t("Öffnen", "Open"), "", || Act::Open);
-    item(ui, acts, on, t("Im Explorer zeigen", "Show in Explorer"), "", || Act::Show);
+    item(ui, acts, on, show_name(), "", || Act::Show);
     item(ui, acts, on, t("Pfad kopieren", "Copy the path"), t("Strg+C", "Ctrl+C"), || Act::CopyPath);
     item(ui, acts, on, t("Eigenschaften", "Properties"), "Alt+Enter", || Act::Properties);
     if let Some(id) = dir {

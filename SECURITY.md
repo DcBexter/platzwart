@@ -2,7 +2,7 @@
 
 Sicherheitslücken bitte nicht als Issue melden, sondern vertraulich über
 [Report a vulnerability](https://github.com/DcBexter/platzwart/security/advisories/new).
-Hilfreich sind die Version, die Windows-Version und die Schritte zum Nachstellen.
+Hilfreich sind die Version, das Betriebssystem und die Schritte zum Nachstellen.
 
 Korrekturen gibt es nur für die neueste Version.
 

@@ -1,8 +1,4 @@
-## Neu in 0.1.0
+## Neu in 0.2.0
 
-Die erste Version.
-
-- **Ordner und Kachelkarte** zeigen, was auf dem Laufwerk den Platz belegt.
-- **Dateien** listet die größten Dateien auf und sucht nach Namen.
-- **Duplikate** findet Dateien mit gleichem Inhalt.
-- Löschen in den Papierkorb oder endgültig. Was Windows braucht, bleibt geschützt.
+- **Linux:** Platzwart gibt es jetzt auch als Paket für Ubuntu, Debian, Fedora und openSUSE und als Archiv für alle anderen.
+- **Neues Symbol:** ein P mit Mütze und Besen.

@@ -1,8 +1,8 @@
 //! The state of the program and everything that happens when something is clicked. How it looks is in `view`.
 
 use crate::look::{self, bytes, count, t};
-use crate::scan::{self, Progress, Way};
-use crate::sys::{self, Drive};
+use crate::scan::{self, Drive, Progress, Way};
+use crate::sys;
 use crate::tree::{DIR, GONE, NONE, Tree};
 use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
@@ -59,7 +59,7 @@ impl Default for Settings {
 }
 
 fn settings_file() -> PathBuf {
-    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(NAME).join("settings.json")
+    sys::settings_dir().join(if cfg!(windows) { NAME } else { "platzwart" }).join("settings.json")
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -349,7 +349,7 @@ impl App {
         look::set_german(match &*self.set.language {
             "de" => true,
             "en" => false,
-            _ => look::system_german(),
+            _ => sys::german(),
         });
         ctx.set_theme(match &*self.set.theme {
             "dark" => egui::ThemePreference::Dark,
@@ -393,20 +393,16 @@ impl App {
     // ---- reading
 
     fn drive_of(&self, path: &str) -> Option<Drive> {
-        let same = |d: &&Drive| path.get(..2).is_some_and(|p| d.path[..2].eq_ignore_ascii_case(p));
+        let same = |d: &&Drive| d.path == path;
         self.drives.iter().find(same).cloned().or_else(|| sys::drives().iter().find(same).cloned())
     }
 
     fn begin(&mut self, ctx: &egui::Context, path: String) {
-        let mut path = path.trim().trim_matches('"').replace('/', "\\");
-        if scan::is_drive(&path) {
-            path = format!("{}:\\", path[..1].to_uppercase());
-            let table = self.drive_of(&path).is_some_and(|d| d.has_table());
-            if table && !self.admin && self.set.ask_admin && sys::start_as_admin(Some(&path)) {
-                return ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        } else {
-            path.truncate(path.trim_end_matches('\\').len());
+        let path = sys::tidy(&path);
+        let ask = sys::CAN_ELEVATE && !self.admin && self.set.ask_admin && scan::is_drive(&path);
+        let table = ask && self.drive_of(&path).is_some_and(|d| d.has_table());
+        if table && sys::start_as_admin(Some(&path)) {
+            return ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.start_scan(ctx, path, None);
     }
@@ -692,7 +688,7 @@ impl App {
             self.start_scan(ctx, path.display().to_string(), Some(id));
         }
         if !bad.is_empty() {
-            if !self.admin {
+            if sys::CAN_ELEVATE && !self.admin {
                 bad.push(
                     t(
                         "Mit Administratorrechten klappt es vielleicht: Datei → Als Administrator neu starten.",
@@ -1138,7 +1134,8 @@ fn write_csv(tree: &Tree, mut out: impl std::io::Write) -> std::io::Result<()> {
     while let Some(i) = stack.pop() {
         let n = tree.node(i);
         let path = tree.path_of(i).display().to_string().replace('"', "\"\"");
-        let end = if n.is_dir() && !path.ends_with('\\') { "\\" } else { "" };
+        let sign = std::path::MAIN_SEPARATOR_STR;
+        let end = if n.is_dir() && !path.ends_with(sign) { sign } else { "" };
         writeln!(
             out,
             "\"{path}{end}\"{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}",
@@ -1255,8 +1252,9 @@ mod tests {
         let s = String::from_utf8(out).unwrap();
         let lines: Vec<_> = s.lines().collect();
         assert_eq!(lines.len(), 7);
-        assert_eq!(lines[1], "\"C:\\\";35;35;01.01.1970;3;2");
-        assert_eq!(lines[2], "\"C:\\b.bin\";20;20;01.01.1970;0;0");
+        let top = crate::tree::tests::TOP;
+        assert_eq!(lines[1], format!("\"{top}\";35;35;01.01.1970;3;2"));
+        assert_eq!(lines[2], format!("\"{top}b.bin\";20;20;01.01.1970;0;0"));
     }
 
     /// The whole way through the window without a screen: read, choose, delete, search, find duplicates.

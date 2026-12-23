@@ -5,13 +5,19 @@ mod clean;
 mod dialogs;
 mod dups;
 mod look;
+#[cfg(windows)]
 mod mft;
 mod scan;
+#[cfg_attr(windows, path = "sys_windows.rs")]
+#[cfg_attr(not(windows), path = "sys_linux.rs")]
 mod sys;
 mod tree;
 mod treemap;
 mod update;
 mod view;
+#[cfg_attr(windows, path = "walk_windows.rs")]
+#[cfg_attr(not(windows), path = "walk_linux.rs")]
+mod walk;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -47,7 +53,7 @@ fn measure(path: &str, file: &str) -> std::io::Result<()> {
 }
 
 fn main() -> eframe::Result {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()).collect();
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     if let (Some(path), Some(file)) = (after("--measure"), after("--to")) {
         let ok = measure(&path, &file).is_ok();
@@ -61,14 +67,18 @@ fn main() -> eframe::Result {
         egui::IconData { width: icon.width() as u32, height: icon.height() as u32, rgba: icon.as_raw().to_vec() };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(app::NAME)
+        // the name of the .desktop file, from which Linux takes the icon
+        .with_app_id("platzwart")
         .with_inner_size([1280.0, 820.0])
         .with_min_inner_size([720.0, 460.0])
         .with_icon(icon);
     if shot.is_some() {
         viewport = viewport.with_active(false).with_window_level(egui::WindowLevel::AlwaysOnBottom);
     }
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut options = eframe::NativeOptions { centered: true, viewport, ..Default::default() };
     // some Vulkan drivers crash at the start; DirectX 12 belongs to Windows
+    #[cfg(windows)]
     if std::env::var_os("WGPU_BACKEND").is_none()
         && let eframe::egui_wgpu::WgpuSetup::CreateNew(new) = &mut options.wgpu_options.wgpu_setup
     {
