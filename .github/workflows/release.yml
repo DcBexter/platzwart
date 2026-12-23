@@ -89,12 +89,21 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
+          # ohne aufgelöste Variablen, so wie es in der Registry steht
+          function Get-UserPath { (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
+          $before = Get-UserPath
           $setup = Start-Process 'dist\Platzwart-Setup.exe' '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait -PassThru
           if ($setup.ExitCode) { throw "Setup: $($setup.ExitCode)" }
           $dir = "$env:LOCALAPPDATA\Programs\Platzwart"
           foreach ($place in 'Desktop', 'Programs') {
             if (!(Test-Path (Join-Path ([Environment]::GetFolderPath($place)) 'Platzwart.lnk'))) { throw "Verknüpfung fehlt: $place" }
           }
+          # Ein zweites Mal installiert steht der Ordner trotzdem nur einmal im PATH
+          Start-Process 'dist\Platzwart-Setup.exe' '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait
+          if (@((Get-UserPath) -split ';' -eq $dir).Count -ne 1) { throw "PATH: $(Get-UserPath)" }
+          $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          platzwart-cli --version
+          if ($LASTEXITCODE) { throw "platzwart-cli: $LASTEXITCODE" }
           # Bibliotheken neben dem Programm darf es nicht laden: es läuft oft mit Administratorrechten
           'dxgi', 'glu32', 'umpdc' | ForEach-Object { Copy-Item "$env:SystemRoot\System32\$_.dll" $dir }
           $app = Start-Process "$dir\Platzwart.exe" -PassThru
@@ -109,7 +118,8 @@ jobs:
           if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
           if ($app.ExitCode) { throw "Exit: $($app.ExitCode)" }
           Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
-          if (Test-Path "$dir\Platzwart.exe") { throw 'Deinstallation unvollständig' }
+          if (Get-ChildItem $dir -Filter *.exe -ErrorAction Ignore) { throw 'Deinstallation unvollständig' }
+          if ((Get-UserPath) -ne $before.TrimEnd(';')) { throw "PATH danach: $(Get-UserPath)" }
       - name: Pakete bauen (Linux)
         if: runner.os == 'Linux'
         run: |

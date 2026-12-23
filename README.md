@@ -36,7 +36,7 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 - **Windows ohne Installation:** [Platzwart.exe](../../releases/latest/download/Platzwart.exe) herunterladen und starten.
 - **Ubuntu ab 22.04, Debian ab 12:** [Platzwart-Linux-amd64.deb](../../releases/latest/download/Platzwart-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Platzwart-Linux-amd64.deb` installieren.
 - **Fedora, openSUSE:** [Platzwart-Linux-x86_64.rpm](../../releases/latest/download/Platzwart-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Platzwart-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Platzwart-Linux-x86_64.rpm`.
-- **Windows-Terminal:** [platzwart-cli.exe](../../releases/latest/download/platzwart-cli.exe) herunterladen, siehe [Im Terminal](#im-terminal). In den Linux-Paketen ist es enthalten.
+- **Nur fürs Windows-Terminal:** [platzwart-cli.exe](../../releases/latest/download/platzwart-cli.exe) herunterladen und dort starten.
 - **Anderes Linux:** [Platzwart-Linux-x86_64.tar.gz](../../releases/latest/download/Platzwart-Linux-x86_64.tar.gz) entpacken und `bin/platzwart` starten.
 
 ## So geht’s
@@ -47,7 +47,7 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 
 ## Im Terminal
 
-`platzwart-cli` liest mit demselben Kern wie das Fenster ein und braucht keinen Desktop, läuft also auch über SSH.
+`platzwart-cli` liest mit demselben Kern wie das Fenster ein und braucht keinen Desktop, läuft also auch über SSH. Es ist im Windows-Installer und in den Linux-Paketen enthalten. In Windows danach ein neues Terminal öffnen.
 
 ```
 platzwart-cli               # Laufwerk wählen
