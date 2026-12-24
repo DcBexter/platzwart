@@ -346,13 +346,6 @@ impl App {
             ui.label(
                 RichText::new(if whole { icon::HARD_DRIVE } else { icon::FOLDER }).font(icons(16.0)).color(p.accent),
             );
-            let name = self.drives.iter().find(|d| whole && d.path == tree.path).map_or(tree.path.clone(), drive_name);
-            ui.label(title(name, 15.0));
-            if let Some((total, free)) = self.space.filter(|_| whole) {
-                self.usage(ui, total, free, root.alloc);
-            } else {
-                ui.label(format!("{} · {}", bytes(root.alloc), files(root.files as u64)));
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let all = root.files as u64 + root.dirs as u64;
                 let text = format!(
@@ -369,6 +362,19 @@ impl App {
                     Way::Folders => t("Ordner für Ordner gelesen", "Read folder by folder"),
                 };
                 ui.label(RichText::new(text).color(p.weak)).on_hover_text(how);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let name = self.drives.iter().find(|d| whole && d.path == tree.path);
+                    let name = title(name.map_or(tree.path.clone(), drive_name), 15.0);
+                    let room = ui.available_width() - ui.spacing().item_spacing.x;
+                    if let Some((total, free)) = self.space.filter(|_| whole) {
+                        cut(ui, room * 0.4, |ui| ui.label(name));
+                        self.usage(ui, total, free, root.alloc);
+                    } else {
+                        let figures = format!("{} · {}", bytes(root.alloc), files(root.files as u64));
+                        cut(ui, room - width(ui, &figures), |ui| ui.label(name));
+                        ui.label(figures);
+                    }
+                });
             });
         });
     }
@@ -415,7 +421,10 @@ impl App {
             }
             if let Some(s) = &self.scan {
                 ui.spinner();
-                ui.label(format!("{} … {}", s.path, files(s.p.files.load(Relaxed) as u64)));
+                let found = format!("… {}", files(s.p.files.load(Relaxed) as u64));
+                let room = ui.available_width() - ui.spacing().item_spacing.x - width(ui, &found);
+                cut(ui, room, |ui| ui.label(&s.path));
+                ui.label(found);
                 return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -671,13 +680,29 @@ impl App {
         ui.spacing_mut().item_spacing.x = step::XS;
         let mut way = tree.above(self.tiles.root);
         way.push(self.tiles.root);
-        for (i, &id) in way.iter().enumerate() {
+        let last = way.len() - 1;
+        let name = |i: usize| match tree.name(way[i]) {
+            n if i == last => title(n, 13.0),
+            n => RichText::new(n),
+        };
+        let sign = || RichText::new(icon::CARET_RIGHT).font(icons(8.0)).color(p.weak);
+        let before = width(ui, sign()) + 2.0 * ui.spacing().item_spacing.x;
+        // the folder on the map matters most: what does not fit is missing at the beginning
+        let (mut first, mut room) = (last, ui.available_width() - before);
+        let mut rest = room - width(ui, name(last));
+        while first > 0 && rest > 60.0 {
+            first -= 1;
+            room = rest - before;
+            rest = room - width(ui, name(first));
+        }
+        for (i, &id) in way.iter().enumerate().skip(first) {
             if i > 0 {
-                ui.label(RichText::new(icon::CARET_RIGHT).font(icons(8.0)).color(p.weak));
+                ui.label(sign());
             }
-            if i + 1 == way.len() {
-                ui.label(title(tree.name(id), 13.0));
-            } else if ui.link(tree.name(id)).clicked() {
+            let room = if i == first { room } else { f32::INFINITY };
+            if i == last {
+                cut(ui, room, |ui| ui.label(name(i)));
+            } else if cut(ui, room, |ui| ui.link(name(i))).clicked() {
                 self.acts.push(Act::Zoom(id));
             }
         }
@@ -835,6 +860,22 @@ fn drive_name(d: &Drive) -> String {
 fn ext_name(tree: &Tree, e: u32) -> String {
     let n = &tree.exts[e as usize].name;
     if n.is_empty() { t("(ohne Endung)", "(no ending)").into() } else { n.clone() }
+}
+
+/// How wide a text is when nothing of it is cut off.
+fn width(ui: &Ui, text: impl Into<egui::WidgetText>) -> f32 {
+    let whole = Some(egui::TextWrapMode::Extend);
+    text.into().into_galley(ui, whole, f32::INFINITY, egui::TextStyle::Body).size().x
+}
+
+/// Text that ends with … where it would be wider than this.
+fn cut(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> Response) -> Response {
+    let one = |ui: &mut Ui| {
+        ui.set_max_width(width.min(ui.available_width()));
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        add(ui)
+    };
+    ui.scope(one).inner
 }
 
 fn usage_bar(ui: &mut Ui, size: egui::Vec2, part: f32) {
@@ -1239,4 +1280,63 @@ fn table(
         widths[i] = (widths[i] - by).clamp(44.0, 700.0);
     }
     new
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::long_path;
+
+    /// All texts of one picture, each with where it ends.
+    fn texts(app: &mut App, ctx: &egui::Context, size: egui::Vec2) -> Vec<(String, f32)> {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+        app.shot.as_mut().unwrap().frames = 0;
+        let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
+        out.textures_delta.clear();
+        let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => {
+                let shown = t.galley.rows.iter().flat_map(|r| r.glyphs.iter().map(|g| g.chr)).collect();
+                Some((shown, t.visual_bounding_rect().right()))
+            }
+            _ => None,
+        };
+        out.shapes.iter().filter_map(text).collect()
+    }
+
+    #[test]
+    fn a_long_path_leaves_room_for_the_rest() {
+        let dir = std::env::temp_dir().join(format!("platzwart-lang-{}", std::process::id()));
+        let names: Vec<String> = (0..9).map(|i| format!("{i} ein Ordner mit langem Namen")).collect();
+        let deep = names.iter().fold(dir.clone(), |d, n| d.join(n));
+        std::fs::create_dir_all(long_path(&deep)).unwrap();
+        std::fs::write(long_path(&deep.join("a.bin")), vec![1; 5000]).unwrap();
+        let (mut tree, _) = crate::scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap();
+        std::fs::remove_dir_all(long_path(&dir)).unwrap();
+        tree.path = format!("X:{}", "/abcdefghi".repeat(19));
+        let inside = (0..tree.nodes.len() as u32).find(|&i| tree.name(i) == names[8]).unwrap();
+
+        let ctx = egui::Context::default();
+        rust_bausteine::look::set_up(&ctx, rust_bausteine::look::Density::Normal);
+        let mut app = App::new(&ctx, None, Some("x".into()), None);
+        let figures = format!("{} · {}", bytes(tree.node(0).alloc), files(1));
+        // while it is read again
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let (path, p) = (tree.path.clone(), Arc::new(crate::scan::Progress::default()));
+        p.files.store(7, Relaxed);
+        app.scan = Some(crate::scan::Job { path, p, since: std::time::Instant::now(), rx, into: None });
+        app.tree = Some(Arc::new(tree));
+        for size in [vec2(720.0, 460.0), vec2(1280.0, 820.0)] {
+            for (zoomed, shown) in [(0, "X:/"), (inside, &*names[8])] {
+                app.tiles.root = zoomed;
+                texts(&mut app, &ctx, size);
+                let all = texts(&mut app, &ctx, size);
+                for start in [&figures, shown, "10 ", "… 7 "] {
+                    let ends = all.iter().filter(|t| t.0.starts_with(start)).map(|t| t.1).fold(0.0, f32::max);
+                    assert!((1.0..size.x).contains(&ends), "{start} at {ends} of {}", size.x);
+                }
+                let map = app.tiles.map.size[0] as f32;
+                assert!(map > 1.0 && map < size.x, "{map} of {}", size.x);
+            }
+        }
+    }
 }
