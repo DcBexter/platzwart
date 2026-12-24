@@ -4,7 +4,7 @@
 use crate::scan::{self, Drive};
 use crate::text::{bytes, count, date, decimal, files, freed_note, t};
 use crate::tree::{DENIED, GONE, NONE, Tree};
-use crate::update::PROGRAM;
+use crate::update::{self, PROGRAM};
 use crate::{News, Settings, Show, bar, clean, dups, entry_name, folder_of, harmless, largest};
 use crate::{compared, is_set, part, percent, save_no_update_look, settings_file, so_far, summary, sys};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -952,7 +952,7 @@ fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str)
         Line::default()
     };
     let by_variable = t(" (PLATZWART_NO_UPDATE_CHECK ist gesetzt)", " (PLATZWART_NO_UPDATE_CHECK is set)");
-    let by_variable = if is_set("PLATZWART_NO_UPDATE_CHECK") { by_variable } else { "" };
+    let by_variable = if update::is_off_by_variable() { by_variable } else { "" };
     vec![
         Line::from(vec![PROGRAM.name.cyan().bold(), format!("  Version {version}").into()]),
         say(PROGRAM.about).into(),

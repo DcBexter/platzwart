@@ -294,7 +294,7 @@ impl App {
             app.tell(t("Einstellungen nicht geladen", "Settings not loaded"), text, true);
         }
         app.set.update.off = app.set.no_update_look;
-        app.update.start(ctx, &app.set.update);
+        app.update.start(ctx, &update::at_start(&app.set.update, update::is_off_by_variable()));
         if let Some(p) = path {
             app.begin(ctx, p);
         }

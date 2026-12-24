@@ -218,7 +218,7 @@ struct News {
 impl News {
     fn look(window: &Settings) -> News {
         // with `sudo` the file would belong to the administrator, in the folder of the person
-        if window.no_update_look || is_set("PLATZWART_NO_UPDATE_CHECK") || is_set("SUDO_USER") {
+        if window.no_update_look || update::is_off_by_variable() || is_set("SUDO_USER") {
             return News::default();
         }
         let file = sys::settings_dir().join("cli.json");
