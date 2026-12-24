@@ -1,7 +1,8 @@
 //! Reads folder by folder under Windows, with as many threads as the processor has.
 
 use crate::scan::Progress;
-use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, Node, Part, Tree};
+use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, LINK, Node, Part, Tree};
+use rayon::slice::ParallelSliceMut;
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
@@ -11,17 +12,21 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_COMPRESSION_INFORMATION, FILE_DIRECTORY_FILE, FILE_FULL_DIR_INFORMATION, FILE_OPEN,
+    FILE_COMPRESSION_INFORMATION, FILE_DIRECTORY_FILE, FILE_ID_FULL_DIR_INFORMATION, FILE_OPEN,
     FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileCompressionInformation,
-    FileFullDirectoryInformation, NtCreateFile, NtQueryDirectoryFile, NtQueryInformationFile,
+    FileIdFullDirectoryInformation, NtCreateFile, NtQueryDirectoryFile, NtQueryInformationFile,
 };
 use windows_sys::Win32::Foundation::{
     ERROR_IO_PENDING, GetLastError, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_SUCCESS, UNICODE_STRING,
 };
+use windows_sys::Win32::Security::{
+    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_BACKUP_NAME, SE_PRIVILEGE_ENABLED,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceW,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceW, GetDriveTypeW,
     GetVolumeInformationW, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, IO_STATUS_BLOCK, OVERLAPPED};
@@ -29,6 +34,7 @@ use windows_sys::Win32::System::Ioctl::{
     DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
     StorageDeviceSeekPenaltyProperty,
 };
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// The path as Windows takes it without its limit of 260 characters.
 pub fn long_path(path: &Path) -> std::path::PathBuf {
@@ -89,11 +95,11 @@ pub fn ioctl<I, O>(f: &File, code: u32, input: &I, output: &mut O) -> std::io::R
     if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(n) }
 }
 
-/// File system and bytes per cluster of the volume a path lies on.
-fn volume_of(path: &str) -> (bool, u64) {
+/// Of the volume a path lies on: whether it is NTFS, whether it is that and in or at this computer, bytes per cluster.
+fn volume_of(path: &str) -> (bool, bool, u64) {
     let root: Vec<u16> = match path.get(..2) {
         Some(d) if d.ends_with(':') => format!("{d}\\"),
-        _ => return (false, 4096),
+        _ => return (false, false, 4096),
     }
     .encode_utf16()
     .chain([0])
@@ -118,7 +124,29 @@ fn volume_of(path: &str) -> (bool, u64) {
         } else {
             4096
         };
-        (ok != 0 && name.starts_with(&"NTFS\0".encode_utf16().collect::<Vec<_>>()), cluster.max(512))
+        let ntfs = ok != 0 && name.starts_with(&"NTFS\0".encode_utf16().collect::<Vec<_>>());
+        // 4: a network drive
+        (ntfs, ntfs && GetDriveTypeW(root.as_ptr()) != 4, cluster.max(512))
+    }
+}
+
+/// Lets the program list folders that are locked even for administrators, as programs for backups do. Without
+/// administrator rights nothing changes.
+fn unlock() {
+    let mut token = std::ptr::null_mut();
+    let mut p = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES { Luid: Default::default(), Attributes: SE_PRIVILEGE_ENABLED }],
+    };
+    // SAFETY: the name is a constant of Windows, everything else lives through the calls; the handle is owned
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) == 0 {
+            return;
+        }
+        let token = OwnedHandle::from_raw_handle(token);
+        if LookupPrivilegeValueW(std::ptr::null(), SE_BACKUP_NAME, &mut p.Privileges[0].Luid) != 0 {
+            AdjustTokenPrivileges(token.as_raw_handle(), 0, &p, 0, std::ptr::null_mut(), std::ptr::null_mut());
+        }
     }
 }
 
@@ -126,6 +154,8 @@ fn volume_of(path: &str) -> (bool, u64) {
 #[derive(Default)]
 struct Local {
     part: Part,
+    /// what Windows calls the file of each node; several names of one file share it
+    ids: Vec<i64>,
     /// (place in the whole, place in `part`)
     blocks: Vec<tree::Block>,
     denied: Vec<u32>,
@@ -147,12 +177,13 @@ thread_local! {
 }
 
 pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
+    unlock();
     let open = OpenOptions::new()
         .access_mode(FILE_LIST_DIRECTORY | SYNCHRONIZE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(long_path(Path::new(path)))
         .map_err(|e| e.to_string())?;
-    let (ntfs, cluster) = volume_of(path);
+    let (ntfs, own, cluster) = volume_of(path);
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
     let threads = if spinning(path) { 4 } else { cpus.clamp(4, 64) };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;
@@ -165,15 +196,32 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     }
     let mut parts = Vec::new();
     let mut denied = Vec::new();
+    let mut ids = Vec::new();
     for l in w.locals {
         let l = l.into_inner().unwrap_or_else(|e| e.into_inner());
         denied.extend(l.denied);
+        // a share can lead to several drives of the other computer, whose numbers mean nothing to each other
+        for (first, range) in l.blocks.iter().filter(|_| own) {
+            ids.extend(l.ids[range.clone()].iter().zip(*first..).map(|(&id, at)| (id, at)));
+        }
         parts.push((l.blocks, l.part));
     }
     let mut all = tree::gather(w.next.into_inner() as usize, parts);
     all.nodes[0].flags = DIR;
     for d in denied {
         all.nodes[d as usize].flags |= DENIED;
+    }
+    ids.par_sort_unstable();
+    for (_, at) in ids.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| w[1]) {
+        let n = &mut all.nodes[at];
+        n.flags |= LINK;
+        n.alloc = 0;
+    }
+    // Windows lists the file table nowhere, but tells its size, often several GB
+    let table = (own && crate::sys::is_drive(path)).then(|| std::fs::metadata(format!("{}\\$MFT", &path[..2])));
+    if let Some(Ok(m)) = table {
+        let name: Vec<u16> = "$MFT".encode_utf16().collect();
+        all.add(&name, Node { parent: 0, size: m.len(), alloc: m.len(), flags: HIDDEN, ..Default::default() });
     }
     Ok(Tree::build(all, 0, path.into()))
 }
@@ -203,6 +251,7 @@ impl<'a> Walk<'a> {
                 }
                 bytes += n.alloc;
                 l.part.add(name, n);
+                l.ids.push(e.FileId);
             })
         });
         for (at, name) in packed {
@@ -234,7 +283,7 @@ impl<'a> Walk<'a> {
     }
 
     /// A file for which the list does not say what it really takes up.
-    fn is_packed(&self, e: &FILE_FULL_DIR_INFORMATION) -> bool {
+    fn is_packed(&self, e: &FILE_ID_FULL_DIR_INFORMATION) -> bool {
         let kind =
             e.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE);
         self.ntfs && kind != 0 && kind & FILE_ATTRIBUTE_DIRECTORY == 0
@@ -260,7 +309,7 @@ impl<'a> Walk<'a> {
     }
 
     /// What Windows says about an entry of the folder `parent`.
-    fn node(&self, e: &FILE_FULL_DIR_INFORMATION, parent: u32) -> Node {
+    fn node(&self, e: &FILE_ID_FULL_DIR_INFORMATION, parent: u32) -> Node {
         let mut n = Node { parent, mtime: seconds(e.LastWriteTime), ..Default::default() };
         if e.FileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
             n.flags |= HIDDEN;
@@ -328,7 +377,7 @@ fn packed_size(f: &OwnedHandle) -> Option<u64> {
 }
 
 /// False when the folder cannot be read.
-fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_FULL_DIR_INFORMATION, &[u16])) -> bool {
+fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_ID_FULL_DIR_INFORMATION, &[u16])) -> bool {
     let len = size_of_val(buf);
     let mut first = true;
     loop {
@@ -343,7 +392,7 @@ fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_FULL_D
                 &mut io,
                 buf.as_mut_ptr().cast(),
                 len as u32,
-                FileFullDirectoryInformation,
+                FileIdFullDirectoryInformation,
                 false,
                 std::ptr::null(),
                 false,
@@ -358,7 +407,7 @@ fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_FULL_D
         loop {
             // SAFETY: Windows filled `io.Information` bytes with a chain of such entries, each followed by its name
             let (e, name) = unsafe {
-                let e = &*base.add(at).cast::<FILE_FULL_DIR_INFORMATION>();
+                let e = &*base.add(at).cast::<FILE_ID_FULL_DIR_INFORMATION>();
                 (e, std::slice::from_raw_parts((&raw const e.FileName).cast::<u16>(), e.FileNameLength as usize / 2))
             };
             f(e, name);
@@ -374,6 +423,20 @@ fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_FULL_D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_count_once() {
+        let dir = std::env::temp_dir().join(format!("platzwart-links-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a/eins"), vec![1; 100_000]).unwrap();
+        std::fs::write(dir.join("a/anders"), vec![1; 100_000]).unwrap();
+        std::fs::hard_link(dir.join("a/eins"), dir.join("zwei")).unwrap();
+        let t = folders(dir.to_str().unwrap(), &Default::default()).unwrap();
+        let (root, links) = (t.node(t.root), t.nodes.iter().filter(|n| n.is(LINK)).count());
+        assert_eq!((root.files, root.size, links), (3, 300_000, 1));
+        assert!((200_000..300_000).contains(&root.alloc), "{}", root.alloc);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn long_paths() {
