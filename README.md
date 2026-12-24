@@ -2,7 +2,7 @@
 
 <p align="center">
 <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DcBexter/platzwart?label=Version" alt="Version"></a>
-<a href="../../actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/DcBexter/platzwart/release.yml?branch=main&amp;label=Build" alt="Build"></a>
+<a href="../../actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DcBexter/platzwart/ci.yml?branch=main&amp;label=Build" alt="Build"></a>
 <a href="../../actions/workflows/github-code-scanning/codeql"><img src="https://img.shields.io/github/actions/workflow/status/DcBexter/platzwart/github-code-scanning%2Fcodeql?label=Sicherheit" alt="Sicherheit"></a>
 <a href="../../releases"><img src="https://img.shields.io/github/downloads/DcBexter/platzwart/total?label=Downloads" alt="Downloads"></a>
 <a href="https://ko-fi.com/DcBexter"><img src="https://img.shields.io/badge/Ko--fi-unterst%C3%BCtzen-FF5E5B?logo=kofi&amp;logoColor=white" alt="Ko-fi"></a>
