@@ -1105,8 +1105,8 @@ dependencies = [
 
 [[package]]
 name = "egui-app-update"
-version = "0.3.1"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.3.1#f414fa3d8417bca2bd3733e59b16389fb2487cd5"
+version = "0.4.2"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.2#83a850dd3178a643d11cce13c0116996c7c9a208"
 dependencies = [
  "egui",
  "egui-look",
@@ -1119,8 +1119,8 @@ dependencies = [
 
 [[package]]
 name = "egui-look"
-version = "0.3.1"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.3.1#f414fa3d8417bca2bd3733e59b16389fb2487cd5"
+version = "0.4.2"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.2#83a850dd3178a643d11cce13c0116996c7c9a208"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -2822,7 +2822,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3402,8 +3402,8 @@ dependencies = [
 
 [[package]]
 name = "rust-bausteine"
-version = "0.3.1"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.3.1#f414fa3d8417bca2bd3733e59b16389fb2487cd5"
+version = "0.4.2"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.2#83a850dd3178a643d11cce13c0116996c7c9a208"
 dependencies = [
  "egui-app-update",
  "egui-look",
@@ -3453,7 +3453,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
