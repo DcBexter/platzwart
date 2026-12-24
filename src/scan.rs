@@ -6,6 +6,8 @@ pub use crate::walk::long_path;
 #[cfg(windows)]
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drive {
@@ -43,6 +45,31 @@ pub enum Way {
     #[cfg_attr(not(windows), allow(dead_code))]
     Table,
     Folders,
+}
+
+/// What a scan ends with, and how long it took.
+pub type Read = (Result<(Tree, Way), String>, Duration);
+
+/// A scan in a thread of its own.
+pub struct Job {
+    pub path: String,
+    pub p: Arc<Progress>,
+    pub since: Instant,
+    pub rx: mpsc::Receiver<Read>,
+    /// only this folder of the tree is read again
+    pub into: Option<u32>,
+}
+
+pub fn start(path: String, into: Option<u32>, wake: impl Fn() + Send + 'static) -> Job {
+    let (p, since) = (Arc::new(Progress::default()), Instant::now());
+    let (tx, rx) = mpsc::channel();
+    let job = Job { path: path.clone(), p: p.clone(), since, rx, into };
+    std::thread::spawn(move || {
+        let r = scan(&path, into.is_none() && crate::sys::is_admin(), &p);
+        let _ = tx.send((r, since.elapsed()));
+        wake();
+    });
+    job
 }
 
 /// Whether the file table is the better way. Measured with administrator rights on a quiet computer, in seconds

@@ -5,8 +5,8 @@ use crate::scan::{self, Drive};
 use crate::text::{bytes, count, date, decimal, files, freed_note, t};
 use crate::tree::{DENIED, GONE, NONE, Tree};
 use crate::update::PROGRAM;
-use crate::{News, Read, Scan, Settings, Show, bar, clean, dups, entry_name, folder_of, harmless, largest};
-use crate::{compared, is_set, part, percent, save_no_update_look, settings_file, summary, sys};
+use crate::{News, Settings, Show, bar, clean, dups, entry_name, folder_of, harmless, largest};
+use crate::{compared, is_set, part, percent, save_no_update_look, settings_file, so_far, summary, sys};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
@@ -44,7 +44,7 @@ struct About {
 struct Tui {
     drives: Vec<Drive>,
     drives_rx: Option<mpsc::Receiver<Vec<Drive>>>,
-    scan: Option<Scan>,
+    scan: Option<scan::Job>,
     tree: Option<Arc<Tree>>,
     took: Duration,
     /// total and free bytes of the drive
@@ -98,7 +98,7 @@ impl Tui {
     fn new(path: Option<String>, show: Show) -> Tui {
         let mut s = Tui { show, ..Default::default() };
         s.load_drives();
-        s.scan = path.map(|p| Scan::start(p, None));
+        s.scan = path.map(|p| scan::start(p, None, || {}));
         s
     }
 
@@ -169,7 +169,7 @@ impl Tui {
         }
     }
 
-    fn scanned(&mut self, s: Scan, (r, took): Read) {
+    fn scanned(&mut self, s: scan::Job, (r, took): scan::Read) {
         // the scan may have written about a file table it could not read
         self.stale = true;
         match (r, s.into, &mut self.tree) {
@@ -218,7 +218,7 @@ impl Tui {
             }
             // some of the folder may be gone all the same
             if tree.node(d.id).is_dir() {
-                self.scan = Some(Scan::start(d.path.display().to_string(), Some(d.id)));
+                self.scan = Some(scan::start(d.path.display().to_string(), Some(d.id), || {}));
             }
             bad.push(format!("{}: {}", d.path.display(), d.error.unwrap_or_default()));
         }
@@ -452,7 +452,7 @@ impl Tui {
     fn open(&mut self) {
         let Some(tree) = &self.tree else {
             if let Some(d) = self.drives.get(self.at) {
-                self.scan = Some(Scan::start(d.path.clone(), None));
+                self.scan = Some(scan::start(d.path.clone(), None, || {}));
             }
             return;
         };
@@ -493,7 +493,7 @@ impl Tui {
             // duplicates lie in all folders
             let dir = if self.show == Show::Dups { tree.root } else { self.dir };
             let into = Some(dir).filter(|&d| d != tree.root);
-            self.scan = Some(Scan::start(tree.path_of(dir).display().to_string(), into));
+            self.scan = Some(scan::start(tree.path_of(dir).display().to_string(), into, || {}));
         }
     }
 
@@ -687,7 +687,7 @@ impl Tui {
             return Line::from(vec![what.yellow(), if j.count > 1 { how_far.dim() } else { "".into() }]);
         }
         if let Some(s) = &self.scan {
-            return format!("{} {}", t("Wird neu eingelesen:", "Reading again:"), s.so_far()).yellow().into();
+            return format!("{} {}", t("Wird neu eingelesen:", "Reading again:"), so_far(&s.p)).yellow().into();
         }
         if !self.note.is_empty() {
             let note = harmless(&self.note);
@@ -880,7 +880,7 @@ fn bar_spans(part: f64, width: usize, color: Color) -> Vec<Span<'static>> {
     vec![full.fg(color), rest.dim()]
 }
 
-fn progress(f: &mut Frame, area: Rect, s: &Scan) {
+fn progress(f: &mut Frame, area: Rect, s: &scan::Job) {
     // only the file table knows how much is still to come; otherwise what is used says it
     let table = s.p.done.load(Relaxed) as f64 / 1000.0;
     let used = sys::space(&s.path).filter(|_| scan::is_drive(&s.path)).map_or(0, |(total, free)| total - free);
@@ -888,7 +888,7 @@ fn progress(f: &mut Frame, area: Rect, s: &Scan) {
     let mut lines = vec![
         Line::from(harmless(&s.path).bold()),
         Line::default(),
-        Line::from(format!("{} · {} s", s.so_far(), decimal(s.since.elapsed().as_secs_f64(), 1))),
+        Line::from(format!("{} · {} s", so_far(&s.p), decimal(s.since.elapsed().as_secs_f64(), 1))),
     ];
     if done > 0.0 {
         let width = (area.width as usize).min(48);
@@ -1083,7 +1083,7 @@ mod tests {
         for (w, h) in [(1, 1), (3, 2), (12, 4), (40, 8), (300, 90)] {
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             term.draw(|f| s.draw(f)).unwrap();
-            let scan = Scan::start(".".into(), None);
+            let scan = scan::start(".".into(), None, || {});
             s.scan = Some(scan);
             term.draw(|f| s.draw(f)).unwrap();
             s.scan.take().unwrap().p.stop.store(true, Relaxed);

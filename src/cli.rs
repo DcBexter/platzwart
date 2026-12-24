@@ -30,7 +30,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use text::{bytes, count, decimal, files, t};
 use tree::{DENIED, JUNCTION, Tree};
 
@@ -191,35 +191,9 @@ fn summary(tree: &Tree, id: u32, took: Duration) -> String {
     format!("{} · {} · {} s", files(n.files as u64), bytes(n.alloc), decimal(took.as_secs_f64(), 1))
 }
 
-/// What a scan ends with, and how long it took.
-type Read = (Result<(Tree, scan::Way), String>, Duration);
-
-/// Reads in a thread of its own.
-struct Scan {
-    path: String,
-    p: Arc<scan::Progress>,
-    since: Instant,
-    rx: mpsc::Receiver<Read>,
-    /// the folder of the tree that is read again
-    into: Option<u32>,
-}
-
-impl Scan {
-    fn start(path: String, into: Option<u32>) -> Scan {
-        let p = Arc::new(scan::Progress::default());
-        let (tx, rx) = mpsc::channel();
-        let (q, from, since) = (p.clone(), path.clone(), Instant::now());
-        std::thread::spawn(move || {
-            let r = scan::scan(&from, into.is_none() && sys::is_admin(), &q);
-            let _ = tx.send((r, since.elapsed()));
-        });
-        Scan { path, p, since, rx, into }
-    }
-
-    /// "120.000 Dateien · 88,1 GB"
-    fn so_far(&self) -> String {
-        format!("{} · {}", files(self.p.files.load(Relaxed) as u64), bytes(self.p.bytes.load(Relaxed)))
-    }
+/// "120.000 Dateien · 88,1 GB"
+fn so_far(p: &scan::Progress) -> String {
+    format!("{} · {}", files(p.files.load(Relaxed) as u64), bytes(p.bytes.load(Relaxed)))
 }
 
 fn is_set(variable: &str) -> bool {
@@ -477,8 +451,8 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
     let done = match args.path {
         None => out.drives(&sys::drives()).and_then(|()| out.to.flush()),
         Some(path) => {
-            let s = Scan::start(path, None);
-            let (read, took) = wait(&s.rx, || s.so_far())?;
+            let s = scan::start(path, None, || {});
+            let (read, took) = wait(&s.rx, || so_far(&s.p))?;
             let tree = Arc::new(read?.0);
             let done = if args.show == Show::Dups {
                 let d = dups::start(tree.clone(), window.dup_least, || {});

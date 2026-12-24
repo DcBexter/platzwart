@@ -1,7 +1,7 @@
 //! The state of the program and everything that happens when something is clicked. How it looks is in `view`.
 
 use crate::look::{self, Query, bytes, freed_note, t};
-use crate::scan::{self, Drive, Progress, Way};
+use crate::scan::{self, Drive, Way};
 use crate::sys;
 use crate::tree::{DIR, GONE, NONE, Tree};
 use crate::treemap::{self, FREE, Map};
@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const NAME: &str = "Platzwart";
 /// More rows than anyone scrolls through; the search finds the others.
@@ -113,17 +113,6 @@ pub enum Dialog {
     Text { title: String, lines: Vec<String>, bad: bool },
 }
 
-type Scanned = (Result<(Tree, Way), String>, Duration);
-
-pub struct Scan {
-    pub path: String,
-    pub p: Arc<Progress>,
-    pub since: Instant,
-    rx: mpsc::Receiver<Scanned>,
-    /// only this folder of the tree is read again
-    into: Option<u32>,
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub struct Sort {
     pub by: usize,
@@ -176,7 +165,7 @@ pub struct App {
     pub took: Duration,
     /// total and free bytes of the drive
     pub space: Option<(u64, u64)>,
-    pub scan: Option<Scan>,
+    pub scan: Option<scan::Job>,
     pub tab: Tab,
     pub sel: BTreeSet<u32>,
     pub cur: u32,
@@ -388,15 +377,9 @@ impl App {
 
     fn start_scan(&mut self, ctx: &egui::Context, path: String, into: Option<u32>) {
         self.stop_scan();
-        let p = Arc::new(Progress::default());
-        let (q, from, admin) = (p.clone(), path.clone(), self.admin && into.is_none());
-        let rx = background(ctx, move || {
-            let since = Instant::now();
-            let r = scan::scan(&from, admin, &q);
-            (r, since.elapsed())
-        });
         self.note.clear();
-        self.scan = Some(Scan { path, p, since: Instant::now(), rx, into });
+        let ctx = ctx.clone();
+        self.scan = Some(scan::start(path, into, move || ctx.request_repaint()));
     }
 
     fn stop_scan(&mut self) {
@@ -422,7 +405,7 @@ impl App {
         self.tiles = Tiles::default();
     }
 
-    fn scanned(&mut self, ctx: &egui::Context, s: Scan, (r, took): Scanned) {
+    fn scanned(&mut self, ctx: &egui::Context, s: scan::Job, (r, took): scan::Read) {
         match (r, s.into) {
             (Err(e), _) => {
                 let title = format!("{} {}", s.path, t("lässt sich nicht lesen", "cannot be read"));
@@ -1124,7 +1107,7 @@ mod tests {
             ctx.run_ui(raw, |ui| app.frame(ui)).textures_delta.clear();
         };
         let until = |app: &mut App, done: &dyn Fn(&App) -> bool| {
-            let since = Instant::now();
+            let since = std::time::Instant::now();
             while !done(app) {
                 assert!(since.elapsed().as_secs() < 20);
                 std::thread::sleep(Duration::from_millis(5));
