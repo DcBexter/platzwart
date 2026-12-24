@@ -74,13 +74,13 @@ fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
 }
 
 #[cfg(not(windows))]
-fn stays(_: &Tree, _: u32, path: &Path) -> Option<&'static str> {
-    needed_by_linux(path, std::env::var_os("HOME").map(PathBuf::from))
+fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
+    needed_by_linux(path, tree.node(id).is_dir(), std::env::var_os("HOME").map(PathBuf::from))
         .then(|| t("Linux oder installierte Programme brauchen das.", "Linux or installed programs need this."))
 }
 
 #[cfg(not(windows))]
-fn needed_by_linux(path: &Path, home: Option<PathBuf>) -> bool {
+fn needed_by_linux(path: &Path, is_dir: bool, home: Option<PathBuf>) -> bool {
     // these with all that is in them
     let whole = ["/bin", "/boot", "/dev", "/efi", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/run", "/sbin", "/sys"];
     let whole = whole.iter().chain(&["/usr", "/var/lib/dpkg", "/var/lib/rpm", "/var/lib/pacman"]);
@@ -91,8 +91,14 @@ fn needed_by_linux(path: &Path, home: Option<PathBuf>) -> bool {
     }
     // these themselves and everything above them, but not what is in them
     let own = ["/home", "/mnt", "/media", "/opt", "/root", "/run/media", "/srv", "/tmp", "/usr/local", "/var/cache"];
-    let own = own.iter().chain(&["/var/lib/dpkg", "/var/log", "/var/tmp"]).map(PathBuf::from);
-    let of_home = home.iter().flat_map(|h| [".config", ".local/share", ".local/bin"].map(|d| h.join(d)));
+    let own = own.iter().chain(&["/var/home", "/var/lib/dpkg", "/var/log", "/var/tmp"]).map(PathBuf::from);
+    // with `sudo` HOME is that of the administrator, so every folder where homes lie counts as one, on Fedora Atomic too
+    let of_others = ["/home", "/var/home"].iter().filter(|_| is_dir).filter_map(|all| {
+        let name = path.strip_prefix(all).ok()?.components().next()?;
+        Some(Path::new(all).join(name))
+    });
+    let homes = home.into_iter().chain(of_others);
+    let of_home = homes.flat_map(|h| [".config", ".local/share", ".local/bin"].map(|d| h.join(d)));
     own.chain(of_home).any(|p| p.starts_with(path))
 }
 
@@ -278,7 +284,7 @@ pub mod tests {
     #[cfg(not(windows))]
     #[test]
     fn linux_stays() {
-        let needed = |p: &str| needed_by_linux(Path::new(p), Some("/home/ich".into()));
+        let needed = |p: &str| needed_by_linux(Path::new(p), true, Some("/home/ich".into()));
         for p in [
             "/",
             "/usr",
@@ -287,16 +293,27 @@ pub mod tests {
             "/home",
             "/home/ich",
             "/home/ich/.config",
+            "/home/du",
+            "/home/du/.config",
+            "/home/du/.local",
+            "/var/home",
+            "/var/home/du/.local/share",
             "/var",
             "/var/lib",
             "/usr/local",
         ] {
             assert!(needed(p), "{p}");
         }
+        // with `sudo`
+        let needed_with_sudo = |p: &str, is_dir| needed_by_linux(Path::new(p), is_dir, Some("/root".into()));
+        assert!(needed_with_sudo("/home/ich/.config", true) && needed_with_sudo("/home/ich", true));
+        assert!(!needed_with_sudo("/home/backup.tar.gz", false));
         for p in [
             "/home/ich/Downloads",
             "/home/ich/.cache",
             "/home/ich/.config/x",
+            "/home/du/Downloads",
+            "/home/du/.config/x",
             "/opt/spiel",
             "/var/log/alt.gz",
             "/usr/local/x",
