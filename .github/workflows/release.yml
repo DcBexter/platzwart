@@ -1,180 +1,46 @@
-# Pull Request und main: prüfen, bauen, Installation ausprobieren. Tag v*: dasselbe und danach veröffentlichen.
-name: Build
+# Tag v*: testen, Pakete bauen, Installation ausprobieren, GitHub-Release veröffentlichen.
+# Von Hand gestartet: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
+# Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was Platzwart eigen ist.
+name: Release
+
 on:
   push:
-    # Auf main entsteht der Cache, den auch Pull Requests und Releases lesen dürfen.
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
+    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Ein neuer Stand im Pull Request macht den alten Lauf überflüssig. Main und Versionen laufen immer durch.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
+  group: release-${{ github.ref }}
 
 jobs:
-  testen:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2025, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    env:
-      # ohne Debug-Infos: schneller gebaut, kleinerer Cache
-      CARGO_PROFILE_DEV_DEBUG: 0
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: cargo fmt --check
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      # nicht mit --release: dort fehlen die Prüfungen auf Überläufe und die von egui
-      - name: Tests
-        run: |
-          # TEMP ist unter Windows sonst ein Kurzpfad (RUNNER~1)
-          export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
-          cargo test --locked
+  version:
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
 
-  bauen:
-    strategy:
-      fail-fast: false
-      matrix:
-        # das älteste System legt die Mindestversion von glibc fest (2.35: Ubuntu 22.04, Debian 12)
-        os: [windows-2025, ubuntu-22.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Version prüfen
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME passt nicht zu Version $version in Cargo.toml"; exit 1
-          fi
-          grep -qF "## Neu in $version" packaging/neuerungen.md || { echo "::error::Neuerungen für $version fehlen"; exit 1; }
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          mkdir dist
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release --locked
-      - name: Installer bauen (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          cp target/release/platzwart.exe dist/Platzwart.exe
-          cp target/release/platzwart-cli.exe dist/
-          dist/platzwart-cli.exe -n 3 "$(cygpath -w "$PWD/src")" | grep -F view.rs
-          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" packaging/windows.iss
-      - name: Installieren, starten, entfernen (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        timeout-minutes: 5
-        run: |
-          # ohne aufgelöste Variablen, so wie es in der Registry steht
-          function Get-UserPath { (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
-          $before = Get-UserPath
-          $setup = Start-Process 'dist\Platzwart-Setup.exe' '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait -PassThru
-          if ($setup.ExitCode) { throw "Setup: $($setup.ExitCode)" }
-          $dir = "$env:LOCALAPPDATA\Programs\Platzwart"
-          foreach ($place in 'Desktop', 'Programs') {
-            if (!(Test-Path (Join-Path ([Environment]::GetFolderPath($place)) 'Platzwart.lnk'))) { throw "Verknüpfung fehlt: $place" }
-          }
-          # Ein zweites Mal installiert steht der Ordner trotzdem nur einmal im PATH
-          Start-Process 'dist\Platzwart-Setup.exe' '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait
-          if (@((Get-UserPath) -split ';' -eq $dir).Count -ne 1) { throw "PATH: $(Get-UserPath)" }
-          $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-          platzwart-cli --version
-          if ($LASTEXITCODE) { throw "platzwart-cli: $LASTEXITCODE" }
-          # Bibliotheken neben dem Programm darf es nicht laden: es läuft oft mit Administratorrechten
-          'dxgi', 'glu32', 'umpdc' | ForEach-Object { Copy-Item "$env:SystemRoot\System32\$_.dll" $dir }
-          $app = Start-Process "$dir\Platzwart.exe" -PassThru
-          $null = $app.Handle # sonst bleibt ExitCode leer
-          for ($i = 0; $i -lt 60 -and !$app.HasExited -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $app.Refresh() }
-          if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw "Kein Fenster, Exit: $($app.ExitCode)" }
-          Start-Sleep 5
-          $app.Refresh()
-          $own = $app.Modules.FileName -like "$dir\*.dll"
-          if ($own) { throw "Aus dem Programmordner geladen: $own" }
-          $null = $app.CloseMainWindow()
-          if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
-          if ($app.ExitCode) { throw "Exit: $($app.ExitCode)" }
-          Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
-          if (Get-ChildItem $dir -Filter *.exe -ErrorAction Ignore) { throw 'Deinstallation unvollständig' }
-          if ((Get-UserPath) -ne $before.TrimEnd(';')) { throw "PATH danach: $(Get-UserPath)" }
-      - name: Pakete bauen (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends rpm
-          # die Texte gelten für beide Systeme
-          python3 .github/lizenzen.py > dist/LIZENZEN.txt
-          sh packaging/linux.sh "$VERSION"
-      # Laufen die Pakete hier, auf dem ältesten Debian und auf Fedora?
-      - name: Installieren, starten, entfernen (Linux)
-        if: runner.os == 'Linux'
-        timeout-minutes: 15
-        run: |
-          try() { docker run --rm -v "$PWD/dist:/p:ro" "$1" sh -exc "$2
-            platzwart-cli -n 3 /usr | grep -F share/
-            xvfb-run -a platzwart --scan /usr/share --screenshot /tmp/start.png
-            test -s /tmp/start.png
-            $3
-            ! command -v platzwart && ! command -v platzwart-cli"; }
-          apt='export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -qy xvfb xauth /p/*.deb >/dev/null'
-          try ubuntu:22.04 "$apt" 'apt-get remove -qy platzwart'
-          try debian:12 "$apt" 'apt-get remove -qy platzwart'
-          try fedora:latest 'dnf install -qy xorg-x11-server-Xvfb /p/*.rpm' '
-            rpm -U --oldpackage --replacepkgs --nosignature /p/*.rpm # wie egui-app-update
-            dnf remove -qy platzwart
-            test ! -e /usr/share/doc/platzwart'
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Platzwart-${{ runner.os }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0 # schon gepackt
+  # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
+  test:
+    needs: version
+    if: needs.version.outputs.bauen == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  pakete:
+    needs: version
+    if: needs.version.outputs.bauen == 'true'
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
+    with:
+      name: Platzwart
+      programm: platzwart
+      dateien: target/release/platzwart-cli usr/bin
+      startargumente: --scan /usr/share
+      deb-recommends: mesa-vulkan-drivers, fontconfig, dbus, xdg-utils, xdg-desktop-portal | zenity, pkexec | policykit-1
+      rpm-recommends: mesa-vulkan-drivers, fontconfig, xdg-utils, xdg-desktop-portal, polkit
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [testen, bauen]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    needs: [version, test, pakete]
     permissions:
       contents: write
-    steps:
-      # die Neuerungen stehen im Quellcode
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: packaging
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: dist
-          merge-multiple: true
-      # Die Dateinamen bleiben von Version zu Version gleich: README und Update-Funktion verweisen darauf.
-      - name: Release veröffentlichen
-        run: |
-          (cd dist && sha256sum * > ../SHA256SUMS.txt)
-          gh release create "$GITHUB_REF_NAME" dist/* SHA256SUMS.txt --verify-tag --title "Platzwart $GITHUB_REF_NAME" --notes-file packaging/neuerungen.md --generate-notes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
+    with:
+      name: Platzwart
+      tag: ${{ needs.version.outputs.tag }}

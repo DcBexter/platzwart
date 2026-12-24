@@ -1,44 +1,22 @@
-; Installiert ohne Administratorrechte in das Benutzerprofil, dort kann sich das Programm selbst aktualisieren.
-#define Exe "..\target\release\platzwart.exe"
+; ISCC /DVersion=0.5.1 packaging\windows.iss
+; Der gemeinsame Teil liegt in https://github.com/DcBexter/rust-bausteine, hier steht nur, was Platzwart eigen ist.
+; Auf dem eigenen Rechner vorher: git clone https://github.com/DcBexter/rust-bausteine .gemeinsam
+#define Id "7C0E4B52-93D6-4F1A-A8B7-2E65D10F9C34"
+#define Name "Platzwart"
+#define Programm "platzwart"
+
+#include "..\.gemeinsam\installer\basis.iss"
 
 [Setup]
-AppId={{7C0E4B52-93D6-4F1A-A8B7-2E65D10F9C34}
-AppName=Platzwart
-AppVersion={#GetVersionNumbersString(Exe)}
-AppPublisher=DcBexter
-AppPublisherURL=https://github.com/DcBexter/platzwart
-UninstallDisplayName=Platzwart
-UninstallDisplayIcon={app}\Platzwart.exe
-PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-DefaultDirName={autopf}\Platzwart
-DisableDirPage=yes
-DisableProgramGroupPage=yes
-SetupIconFile=icon.ico
-WizardStyle=modern
-SolidCompression=yes
+; der PATH, siehe [Code]
 ChangesEnvironment=yes
-OutputDir=..\dist
-OutputBaseFilename=Platzwart-Setup
-
-[Languages]
-Name: "de"; MessagesFile: "compiler:Languages\German.isl"
-Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-Source: "{#Exe}"; DestDir: "{app}"; DestName: "Platzwart.exe"
-Source: "..\target\release\platzwart-cli.exe"; DestDir: "{app}"
-
-[Icons]
-Name: "{autoprograms}\Platzwart"; Filename: "{app}\Platzwart.exe"
-Name: "{autodesktop}\Platzwart"; Filename: "{app}\Platzwart.exe"
-
-[Run]
-Filename: "{app}\Platzwart.exe"; Description: "{cm:LaunchProgram,Platzwart}"; Flags: nowait postinstall skipifsilent
+Source: "..\target\release\platzwart-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [UninstallDelete]
-Type: files; Name: "{app}\Platzwart.exe.alt"
 Type: files; Name: "{app}\platzwart-cli.exe.alt"
+Type: files; Name: "{app}\platzwart-cli.exe.neu"
 
 [Code]
 // Damit platzwart-cli in jedem Terminal gefunden wird: Der Ordner kommt in den PATH der Person und beim Entfernen wieder heraus.

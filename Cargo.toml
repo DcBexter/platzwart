@@ -1,10 +1,10 @@
 [package]
 name = "platzwart"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/DcBexter/platzwart"
-description = "Zeigt, welche Dateien und Ordner am meisten Platz belegen"
+description = "Shows which files and folders take up the most space"
 default-run = "platzwart"
 
 [[bin]]
@@ -19,7 +19,7 @@ path = "src/main.rs"
 blake3 = "1.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = "0.38.1"
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.3.0", features = ["look", "update"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.3.1", features = ["look", "update"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 rayon = "1.12"
