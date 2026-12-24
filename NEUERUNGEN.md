@@ -1,3 +1,11 @@
+## Neu in 0.7.0
+
+- **Kurzer Befehl auch in Linux:** `platzwart` startet im Terminal jetzt überall die Version fürs Terminal. Das Fenster öffnet sich wie bisher über das Menü oder mit `platzwart --window`.
+
+## New in 0.7.0
+
+- **Short command on Linux too:** In a terminal `platzwart` now starts the version for the terminal everywhere. The window opens from the menu as before, or with `platzwart --window`.
+
 ## Neu in 0.6.0
 
 - **Kurzer Befehl im Terminal:** Unter Windows startet `platzwart` jetzt die Version fürs Terminal, `platzwart-cli` geht weiterhin. Wer schon eine frühere Version hat, installiert dafür einmal mit `Platzwart-Setup.exe` und öffnet ein neues Terminal.
