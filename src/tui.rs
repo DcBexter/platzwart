@@ -368,6 +368,10 @@ impl Tui {
         if let Some(j) = self.job.as_ref().filter(|_| k.code == KeyCode::Esc) {
             return j.stop.store(true, Relaxed);
         }
+        self.key_list(k);
+    }
+
+    fn key_list(&mut self, k: KeyEvent) {
         let dups = self.show == Show::Dups && self.tree.is_some();
         let page = self.high.max(1);
         let last = self.len().saturating_sub(1);
