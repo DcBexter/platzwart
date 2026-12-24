@@ -66,7 +66,7 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
     let threads = if spinning(path) { 4 } else { cpus.clamp(4, 64) };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;
-    let all = mounts();
+    let all = mounts().unwrap_or_default();
     let w = Walk {
         p,
         next: AtomicU32::new(1),

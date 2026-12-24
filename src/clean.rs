@@ -23,13 +23,25 @@ pub fn protected(tree: &Tree) -> impl Fn(u32) -> Option<&'static str> {
                 "A whole drive cannot be deleted here.",
             ));
         }
-        // deleting goes into everything that is mounted below
         #[cfg(not(windows))]
-        if mounts.iter().any(|m| m.dir.starts_with(&path)) {
-            return Some(t("Darin ist ein Laufwerk eingehängt.", "A drive is mounted in it."));
+        if let Some(why) = mounted_in(&path, mounts.as_deref()) {
+            return Some(why);
         }
         stays(tree, id, &path)
     }
+}
+
+/// Deleting goes into everything that is mounted below. When that is not known, nothing is safe.
+#[cfg(not(windows))]
+fn mounted_in(path: &Path, mounts: Option<&[crate::sys::Mount]>) -> Option<&'static str> {
+    let Some(mounts) = mounts else {
+        return Some(t(
+            "Es lässt sich nicht feststellen, ob darin ein Laufwerk eingehängt ist.",
+            "It cannot be found out whether a drive is mounted in it.",
+        ));
+    };
+    let inside = mounts.iter().any(|m| m.dir.starts_with(path));
+    inside.then(|| t("Darin ist ein Laufwerk eingehängt.", "A drive is mounted in it."))
 }
 
 #[cfg(windows)]
@@ -195,6 +207,11 @@ fn still_there(root: &Path, real: Option<&Path>, path: &Path) -> Result<(), Erro
         root.canonicalize().ok().as_deref() == real && !below.any(|p| long_path(p).is_symlink())
     };
     if straight() == Some(true) || step_by_step() {
+        // a drive may have been mounted since the question
+        #[cfg(not(windows))]
+        if let Some(why) = mounted_in(path, crate::sys::mounts().as_deref()) {
+            return Err(Error::other(why));
+        }
         return Ok(());
     }
     // the folder may be gone, or the network off
@@ -287,6 +304,15 @@ pub mod tests {
         ] {
             assert!(!needed(p), "{p}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn what_holds_a_drive_stays() {
+        let mount = crate::sys::Mount { dir: "/a/b/c".into(), source: String::new(), system: String::new() };
+        let stays = |path: &str| mounted_in(Path::new(path), Some(std::slice::from_ref(&mount))).is_some();
+        assert!(stays("/a/b") && stays("/a/b/c") && !stays("/a/b/c/d") && !stays("/a/x"));
+        assert!(mounted_in(Path::new("/a/x"), None).is_some());
     }
 
     #[cfg(windows)]

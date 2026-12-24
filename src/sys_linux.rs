@@ -27,8 +27,8 @@ pub struct Mount {
 }
 
 /// The kernel writes blanks, tabs, line ends and backslashes as `\040`.
-fn unescape(s: &str) -> Vec<u8> {
-    let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
+fn unescape(b: &[u8]) -> Vec<u8> {
+    let (mut out, mut i) = (Vec::new(), 0);
     while i < b.len() {
         let code = b.get(i + 1..i + 4).filter(|d| b[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c)));
         out.push(code.map_or(b[i], |d| d.iter().fold(0, |v: u8, c| v.wrapping_mul(8).wrapping_add(c - b'0'))));
@@ -37,26 +37,27 @@ fn unescape(s: &str) -> Vec<u8> {
     out
 }
 
-fn parse(mountinfo: &str) -> Vec<Mount> {
+/// Names of folders may be any bytes, not only text.
+fn parse(mountinfo: &[u8]) -> Vec<Mount> {
     let mut out: Vec<Mount> = Vec::new();
-    for line in mountinfo.lines() {
+    for line in mountinfo.split(|&b| b == b'\n') {
         // id parent major:minor root folder options [more] - system source options
-        let Some((head, tail)) = line.split_once(" - ") else { continue };
-        let mut tail = tail.split(' ');
-        let (Some(dir), Some(system), Some(source)) = (head.split(' ').nth(4), tail.next(), tail.next()) else {
-            continue;
-        };
+        let mut words = line.split(|&b| b == b' ');
+        let dir = words.nth(4);
+        let mut tail = words.skip_while(|w| *w != b"-").skip(1);
+        let (Some(dir), Some(system), Some(source)) = (dir, tail.next(), tail.next()) else { continue };
         let dir = PathBuf::from(std::ffi::OsString::from_vec(unescape(dir)));
         // a later one on the same folder hides the first
         out.retain(|m| m.dir != dir);
         let source = String::from_utf8_lossy(&unescape(source)).into_owned();
-        out.push(Mount { dir, source, system: system.into() });
+        out.push(Mount { dir, source, system: String::from_utf8_lossy(system).into_owned() });
     }
     out
 }
 
-pub fn mounts() -> Vec<Mount> {
-    parse(&std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
+/// All that is mounted, or None when that cannot be found out.
+pub fn mounts() -> Option<Vec<Mount>> {
+    std::fs::read("/proc/self/mountinfo").ok().map(|b| parse(&b))
 }
 
 /// The mounts that are drives for a person, each device once.
@@ -131,7 +132,7 @@ impl Mount {
 
 /// The drives at this computer.
 pub fn near_drives() -> Vec<Drive> {
-    near(for_people(mounts()), &ROOTS)
+    near(for_people(mounts().unwrap_or_default()), &ROOTS)
 }
 
 fn near(all: Vec<Mount>, roots: &Mutex<BTreeSet<String>>) -> Vec<Drive> {
@@ -149,7 +150,7 @@ fn near(all: Vec<Mount>, roots: &Mutex<BTreeSet<String>>) -> Vec<Drive> {
 
 /// The drives on the network by their paths, each with the question about it, which can take forever.
 pub fn far_drives() -> Vec<(String, impl FnOnce() -> Option<Drive> + Send + 'static)> {
-    let far = for_people(mounts()).into_iter().filter(Mount::is_far);
+    let far = for_people(mounts().unwrap_or_default()).into_iter().filter(Mount::is_far);
     let ask = |m: Mount| {
         let d = m.drive()?;
         ROOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(d.path.clone());
@@ -270,7 +271,7 @@ mod tests {
 
     #[test]
     fn drives_for_people() {
-        let text = r"22 1 8:2 /@ / rw shared:1 - btrfs /dev/sda2 rw
+        let text = br"22 1 8:2 /@ / rw shared:1 - btrfs /dev/sda2 rw
 23 22 8:2 /@home /home rw shared:2 - btrfs /dev/sda2 rw
 24 22 0:5 / /proc rw - proc proc rw
 25 22 8:1 / /boot/efi rw - vfat /dev/sda1 rw
@@ -281,5 +282,13 @@ mod tests {
         let found: Vec<_> = for_people(parse(text)).into_iter().map(|m| m.dir).collect();
         assert_eq!(found, ["/", "/mnt/nas", "/run/media/ich/Alte Fotos"].map(PathBuf::from));
         assert_eq!(uri(Path::new("/a b/ü,1")), "file:///a%20b/%C3%BC%2C1");
+    }
+
+    #[test]
+    fn a_mount_whose_name_is_no_text() {
+        let text =
+            b"22 1 8:2 / / rw shared:1 - ext4 /dev/sda2 rw\n23 22 8:3 / /mnt/\xFF\\040a rw - vfat /dev/sdb1 rw\n";
+        let odd = std::ffi::OsStr::from_bytes(b"/mnt/\xFF a");
+        assert_eq!(parse(text).iter().map(|m| m.dir.as_os_str()).collect::<Vec<_>>(), [std::ffi::OsStr::new("/"), odd]);
     }
 }
