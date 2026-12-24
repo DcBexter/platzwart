@@ -27,7 +27,7 @@ foreach ($name in 'platzwart', 'platzwart-cli') {
 }
 $env:Path = $before
 # Bibliotheken neben dem Programm darf es nicht laden: es läuft oft mit Administratorrechten
-$foreign = 'dxgi', 'glu32', 'umpdc' | ForEach-Object { Copy-Item "$env:SystemRoot\System32\$_.dll" $dir -PassThru }
+$foreign = 'dxgi', 'glu32', 'opengl32', 'umpdc' | ForEach-Object { Copy-Item "$env:SystemRoot\System32\$_.dll" $dir -PassThru }
 $app = Start-Process "$dir\Platzwart.exe" -PassThru
 $null = $app.Handle # sonst bleibt ExitCode leer
 for ($i = 0; $i -lt 60 -and !$app.HasExited -and !$app.MainWindowTitle; $i++) { Start-Sleep 1; $app.Refresh() }

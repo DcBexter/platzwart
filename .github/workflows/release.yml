@@ -41,8 +41,8 @@ jobs:
       programm: platzwart
       dateien: target/release/platzwart-cli usr/bin
       startargumente: --scan /usr/share
-      deb-recommends: mesa-vulkan-drivers, fontconfig, dbus, xdg-utils, xdg-desktop-portal | zenity, pkexec | policykit-1
-      rpm-recommends: mesa-vulkan-drivers, fontconfig, xdg-utils, xdg-desktop-portal, polkit
+      deb-recommends: fontconfig, dbus, xdg-utils, xdg-desktop-portal | zenity, pkexec | policykit-1
+      rpm-recommends: fontconfig, xdg-utils, xdg-desktop-portal, polkit
 
   release:
     needs: [version, test, pakete]
