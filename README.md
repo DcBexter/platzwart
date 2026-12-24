@@ -85,10 +85,6 @@ platzwart-cli update        # neueste Version installieren
 <td width="50%" align="center"><img src="packaging/bildschirm.png" alt="Ordnerliste, Dateitypen und bunte Kachelkarte eines Ordners mit 85 GB"><br><b>Kachelkarte</b><br>Große Brocken fallen sofort auf, auch wenn sie tief in Unterordnern stecken.</td>
 <td width="50%" align="center"><img src="packaging/duplikate.png" alt="Gefundene Duplikate in Gruppen, alle bis auf die neueste Datei sind markiert"><br><b>Duplikate</b><br>Zeigt, was doppelt da ist und wie viel Platz es zurückbringt. Ein Klick markiert alles bis auf die neueste Datei.</td>
 </tr>
-<tr>
-<td width="50%" align="center"><img src="packaging/dateien.png" alt="Liste der größten Dateien mit Ordner, Größe und Datum"><br><b>Größte Dateien</b><br>Die größten Dateien stehen oben, egal in welchem Ordner sie liegen.</td>
-<td width="50%" align="center"><img src="packaging/dateitypen.png" alt="Kachelkarte im hellen Aussehen, nur die mp4-Dateien sind farbig"><br><b>Dateitypen</b><br>Ein Klick auf einen Typ, und auf der Karte leuchten nur noch diese Dateien.</td>
-</tr>
 </table>
 
 ---
