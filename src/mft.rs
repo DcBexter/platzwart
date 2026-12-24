@@ -400,34 +400,55 @@ fn runs_from_record(r: &[u8], kind: u32, cluster: u64) -> Vec<Run> {
     runs
 }
 
-pub fn scan(letter: char, p: &Progress) -> Result<Tree, String> {
-    let volume = open_volume(letter).map_err(|e| e.to_string())?;
-    let mut v = NTFS_VOLUME_DATA_BUFFER::default();
-    ioctl(&volume, FSCTL_GET_NTFS_VOLUME_DATA, &(), &mut v).map_err(|e| e.to_string())?;
-    let (cluster, size) = (v.BytesPerCluster as u64, v.BytesPerFileRecordSegment as u64);
-    if size < 512 || cluster < size || !cluster.is_multiple_of(size) {
-        return Err(format!("clusters of {cluster}, records of {size} bytes"));
-    }
-    let disk = Reader::new(&volume).map_err(|e| e.to_string())?;
-    let runs = match runs_from_windows(letter, cluster) {
-        Some(r) => r,
-        None => {
-            let start = [(0, v.MftStartLcn as u64 * cluster, cluster)];
-            let first = disk.record(&start, 0, size).ok_or("the first record is damaged")?;
-            runs_from_record(&first, DATA, cluster)
+/// The table of a drive, and what of it is to be read.
+struct Table {
+    volume: File,
+    /// bytes of a record
+    size: u64,
+    /// so many the table has, in use or not
+    records: u64,
+    todo: Vec<Run>,
+}
+
+impl Table {
+    fn open(letter: char) -> Result<Table, String> {
+        let volume = open_volume(letter).map_err(|e| e.to_string())?;
+        let mut v = NTFS_VOLUME_DATA_BUFFER::default();
+        ioctl(&volume, FSCTL_GET_NTFS_VOLUME_DATA, &(), &mut v).map_err(|e| e.to_string())?;
+        let (cluster, size) = (v.BytesPerCluster as u64, v.BytesPerFileRecordSegment as u64);
+        if size < 512 || cluster < size || !cluster.is_multiple_of(size) {
+            return Err(format!("clusters of {cluster}, records of {size} bytes"));
         }
-    };
-    let valid = v.MftValidDataLength as u64;
-    if runs.iter().map(|r| r.2).sum::<u64>() < valid {
-        return Err("the table is in too many pieces".into());
+        let disk = Reader::new(&volume).map_err(|e| e.to_string())?;
+        let runs = match runs_from_windows(letter, cluster) {
+            Some(r) => r,
+            None => {
+                let start = [(0, v.MftStartLcn as u64 * cluster, cluster)];
+                let first = disk.record(&start, 0, size).ok_or("the first record is damaged")?;
+                runs_from_record(&first, DATA, cluster)
+            }
+        };
+        let valid = v.MftValidDataLength as u64;
+        if runs.iter().map(|r| r.2).sum::<u64>() < valid {
+            return Err("the table is in too many pieces".into());
+        }
+        let records = valid / size;
+        // ponytail: a file created this very second may be missing from the bitmap on the drive, as it may be from the table
+        let bits = disk.bitmap(&runs, records, size, cluster);
+        let todo = pieces(&runs, valid, size, bits.as_deref());
+        drop(disk);
+        Ok(Table { volume, size, records, todo })
     }
-    let slow = spins(&volume).then(|| Mutex::new(()));
-    let records = valid / size;
-    // ponytail: a file created this very second may be missing from the bitmap on the drive, as it may be from the table
-    let used = disk.bitmap(&runs, records, size, cluster);
-    let todo = pieces(&runs, valid, size, used.as_deref());
-    let found = read(&volume, &todo, size, slow.as_ref(), p)?;
-    join(found, records as usize, format!("{letter}:\\"))
+}
+
+pub fn scan(letter: char, p: &Progress) -> Result<Tree, String> {
+    whole(letter, &Table::open(letter)?, p)
+}
+
+fn whole(letter: char, t: &Table, p: &Progress) -> Result<Tree, String> {
+    let slow = spins(&t.volume).then(|| Mutex::new(()));
+    let found = read(&t.volume, &t.todo, t.size, slow.as_ref(), p)?;
+    join(found, t.records as usize, format!("{letter}:\\"))
 }
 
 fn read(volume: &File, todo: &[Run], size: u64, slow: Option<&Mutex<()>>, p: &Progress) -> Result<Vec<Piece>, String> {
@@ -721,6 +742,39 @@ mod tests {
                     mb(&mine),
                     mine.len(),
                     mb(&mine) as f64 / since.elapsed().as_secs_f64()
+                );
+            }
+        }
+    }
+
+    /// The table against the folders on the drives in DRIVES (as in `CF`). The table never comes from the memory of
+    /// Windows, the folders do from the second time on: `cargo test --release table_or_folders -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, needs administrator rights"]
+    fn table_or_folders() {
+        for letter in std::env::var("DRIVES").unwrap_or_default().chars() {
+            let since = std::time::Instant::now();
+            let t = Table::open(letter).unwrap();
+            let (opened, p) = (since.elapsed().as_millis(), Progress::default());
+            let tree = whole(letter, &t, &p).unwrap();
+            let table = since.elapsed().as_millis();
+            let found = |t: &Tree| (t.node(t.root).files, t.node(t.root).dirs, t.node(t.root).alloc >> 20);
+            println!(
+                "{letter}: spins {}, table {} MB, to read {} MB in {} pieces, opened {opened} ms",
+                spins(&t.volume),
+                (t.records * t.size) >> 20,
+                t.todo.iter().map(|t| t.2).sum::<u64>() >> 20,
+                t.todo.len()
+            );
+            println!("{letter}: table   {table} ms, (files, folders, MB) {:?}", found(&tree));
+            drop(tree);
+            for _ in 0..2 {
+                let since = std::time::Instant::now();
+                let tree = crate::walk::folders(&format!("{letter}:\\"), &Progress::default()).unwrap();
+                println!(
+                    "{letter}: folders {} ms, (files, folders, MB) {:?}",
+                    since.elapsed().as_millis(),
+                    found(&tree)
                 );
             }
         }

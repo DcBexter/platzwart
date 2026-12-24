@@ -1,4 +1,4 @@
-//! Reads a drive or folder. Whole NTFS drives come from their file table (`mft`), everything else folder by folder (`walk`).
+//! Reads a drive or folder. Folder by folder (`walk`), only whole NTFS drives with NVMe or a moving head come from their file table (`mft`).
 
 pub use crate::sys::is_drive;
 use crate::tree::Tree;
@@ -21,8 +21,8 @@ pub struct Drive {
 }
 
 impl Drive {
-    /// Whether its file table can be read, which is by far the fastest way but needs administrator rights.
-    pub fn has_table(&self) -> bool {
+    /// Whether administrator rights help: they open folders that are locked otherwise, and the file table.
+    pub fn wants_admin(&self) -> bool {
         cfg!(windows) && self.local && self.system == "NTFS"
     }
 }
@@ -45,9 +45,30 @@ pub enum Way {
     Folders,
 }
 
-pub fn scan(path: &str, table: bool, p: &Progress) -> Result<(Tree, Way), String> {
+/// Whether the file table is the better way. Measured with administrator rights on a quiet computer, in seconds
+/// (`table_or_folders` in `mft`):
+///
+/// | drive               | files, folders     | table      | folders, first time | folders, again |
+/// |---------------------|--------------------|------------|---------------------|----------------|
+/// | SATA, table 1.6 GB  | 620,000, 44,000    | 2.8 to 3.7 | 0.9                 | 0.2            |
+/// | SATA, table 20 GB   | 3.2 million, 0.5 m | 17 to 20   | 7                   | 5              |
+/// | NVMe, table 3.9 GB  | 2.2 million, 0.7 m | 2.6 to 5.6 | 7                   | 5 to 6.5       |
+///
+/// NVMe reads the long table fast enough, SATA does not. SSDs on USB count as SATA.
+///
+/// The first time was measured only once on a quiet computer, with the memory of Windows emptied before; earlier runs
+/// took 2.2 and 17 seconds on the SATA drives. How full the table is does not decide it: that of the first drive has
+/// hardly any gaps where it is read. Both ways find the same, up to 0.1 % of the space.
+// ponytail: not measured with a moving head, but there one long read should beat jumping from folder to folder
+#[cfg(windows)]
+fn by_table(admin: bool, drive: bool, nvme: bool, spins: bool) -> bool {
+    admin && drive && (nvme || spins)
+}
+
+/// `admin`: whether the program has administrator rights and the whole of `path` is wanted.
+pub fn scan(path: &str, admin: bool, p: &Progress) -> Result<(Tree, Way), String> {
     #[cfg(windows)]
-    if table && is_drive(path) {
+    if by_table(admin, is_drive(path), crate::walk::nvme(path), crate::walk::spinning(path)) {
         match crate::mft::scan(path.as_bytes()[0] as char, p) {
             Ok(t) if believable(t.node(t.root).alloc, crate::sys::space(path)) => return Ok((t, Way::Table)),
             // found too much or too little: then something was read wrongly
@@ -58,7 +79,7 @@ pub fn scan(path: &str, table: bool, p: &Progress) -> Result<(Tree, Way), String
         }
     }
     #[cfg(not(windows))]
-    let _ = table;
+    let _ = admin;
     crate::walk::folders(path, p).map(|t| (t, Way::Folders))
 }
 
@@ -82,6 +103,15 @@ mod tests {
         const T: u64 = 1 << 40;
         assert!(believable(T / 2, Some((T, T / 2))) && believable(1, None) && believable(0, Some((1 << 30, 1 << 29))));
         assert!(!believable(T / 4, Some((T, T / 2))) && !believable(T, Some((T, T / 2))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_kind_of_drive_decides() {
+        assert!(by_table(true, true, true, false), "NVMe");
+        assert!(by_table(true, true, false, true), "moving head");
+        assert!(!by_table(true, true, false, false), "SATA SSD");
+        assert!(!by_table(false, true, true, false) && !by_table(true, false, true, false));
     }
 
     #[test]

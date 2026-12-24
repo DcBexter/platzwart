@@ -209,10 +209,10 @@ impl App {
         if rust_bausteine::look::button(ui, t("Ordner wählen …", "Choose a folder …")).clicked() {
             self.acts.push(Act::PickFolder);
         }
-        if !self.admin && self.set.ask_admin && self.drives.iter().any(Drive::has_table) {
+        if !self.admin && self.set.ask_admin && self.drives.iter().any(Drive::wants_admin) {
             let text = t(
-                "Windows fragt gleich nach Administratorrechten. Damit geht das Einlesen am schnellsten.",
-                "Windows will ask for administrator rights. They make reading fastest.",
+                "Windows fragt gleich nach Administratorrechten. Damit werden auch gesperrte Ordner gelesen.",
+                "Windows will ask for administrator rights. With them, locked folders are read too.",
             );
             ui.label(RichText::new(text).small().color(pal(ui).weak));
         }

@@ -127,16 +127,16 @@ impl Tui {
                 tree.replace(id, new);
                 self.changed();
             }
-            (Ok((new, way)), ..) => {
+            (Ok((new, _)), ..) => {
                 self.space = sys::space(&s.path).filter(|_| scan::is_drive(&s.path));
                 (self.dir, self.took, self.at, self.top) = (new.root, took, 0, 0);
                 self.tree = Some(new);
                 self.changed();
-                let table = self.drives.iter().any(|d| d.path == s.path && d.has_table());
-                if table && way == scan::Way::Folders && !sys::is_admin() {
+                let locked = self.drives.iter().any(|d| d.path == s.path && d.wants_admin());
+                if locked && !sys::is_admin() {
                     self.note = t(
-                        "Noch schneller geht es in einem Terminal mit Administratorrechten.",
-                        "It is even faster in a terminal with administrator rights.",
+                        "In einem Terminal mit Administratorrechten werden auch gesperrte Ordner gelesen.",
+                        "In a terminal with administrator rights, locked folders are read too.",
                     )
                     .into();
                 }
