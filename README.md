@@ -47,7 +47,9 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 
 ## Im Terminal
 
-`platzwart-cli` liest mit demselben Kern wie das Fenster ein und braucht keinen Desktop, läuft also auch über SSH. Es ist im Windows-Installer und in den Linux-Paketen enthalten. In Windows danach ein neues Terminal öffnen.
+`platzwart-cli` liest mit demselben Kern wie das Fenster ein und braucht keinen Desktop, läuft also auch über SSH. Es ist im Windows-Installer und in den Linux-Paketen enthalten.
+
+In Windows genügt nach dem Installieren `platzwart`, dafür ein neues Terminal öffnen. Wer von 0.5.1 oder früher kommt, führt dafür einmal `Platzwart-Setup.exe` aus, die Update-Funktion allein richtet den kurzen Befehl nicht ein. In Linux öffnet `platzwart` das Fenster.
 
 ```
 platzwart-cli               # Laufwerk wählen
