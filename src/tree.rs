@@ -153,6 +153,8 @@ pub struct Tree {
     pub root: u32,
     /// the path of the root, e.g. `C:\` or `D:\Fotos`
     pub path: String,
+    /// where that led when it was read, past all links; None where the system does not say
+    pub real: Option<PathBuf>,
 }
 
 /// The files of one folder never lie in the array of another, so each thread may write its own.
@@ -196,7 +198,7 @@ impl Tree {
                 p.kid_count += 1;
             }
         }
-        let mut t = Tree { nodes, names, kids, exts: Vec::new(), root, path };
+        let mut t = Tree { nodes, names, kids, exts: Vec::new(), root, path, real: None };
         t.nodes[root as usize].parent = NONE;
         t.sum_up();
         t.sort_kids();
@@ -607,6 +609,10 @@ pub mod tests {
         assert_eq!(t.path_of(t.kids(1)[0]), PathBuf::from(on_top("a/new.bin")));
         assert_eq!(t.exts.iter().find(|e| e.name == ".bin").unwrap().alloc, 120);
         assert_eq!(t.files().count(), 2);
+        // everything
+        t.replace(t.root, sample());
+        assert_eq!((sums(&t, 0), t.files().count()), ((35, 3, 2), 3));
+        assert_eq!(t.path_of(t.kids(0)[0]), PathBuf::from(on_top("b.bin")));
     }
 
     #[cfg(windows)]

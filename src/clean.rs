@@ -1,21 +1,47 @@
 //! Removing files and folders: into the recycle bin or for good, never what the system needs to run.
 
 use crate::scan::long_path;
-use crate::text::t;
+use crate::text::{reason, t};
 #[cfg(windows)]
 use crate::tree::HIDDEN;
 use crate::tree::Tree;
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 
-/// Why an entry must stay, or None when it may go.
-pub fn protected(tree: &Tree, id: u32) -> Option<&'static str> {
-    let path = tree.path_of(id);
-    if id == tree.root && path.parent().is_none() {
-        return Some(t("Ein ganzes Laufwerk lässt sich hier nicht löschen.", "A whole drive cannot be deleted here."));
+/// Says why an entry must stay, or None when it may go.
+pub fn protected(tree: &Tree) -> impl Fn(u32) -> Option<&'static str> {
+    // asked for once: with thousands of entries the list would otherwise be read as often
+    #[cfg(not(windows))]
+    let mounts = crate::sys::mounts();
+    move |id| {
+        let path = tree.path_of(id);
+        if id == tree.root && path.parent().is_none() {
+            return Some(t(
+                "Ein ganzes Laufwerk lässt sich hier nicht löschen.",
+                "A whole drive cannot be deleted here.",
+            ));
+        }
+        #[cfg(not(windows))]
+        if let Some(why) = mounted_in(&path, mounts.as_deref()) {
+            return Some(why);
+        }
+        stays(tree, id, &path)
     }
-    stays(tree, id, &path)
+}
+
+/// Deleting goes into everything that is mounted below. When that is not known, nothing is safe.
+#[cfg(not(windows))]
+fn mounted_in(path: &Path, mounts: Option<&[crate::sys::Mount]>) -> Option<&'static str> {
+    let Some(mounts) = mounts else {
+        return Some(t(
+            "Es lässt sich nicht feststellen, ob darin ein Laufwerk eingehängt ist.",
+            "It cannot be found out whether a drive is mounted in it.",
+        ));
+    };
+    let inside = mounts.iter().any(|m| m.dir.starts_with(path));
+    inside.then(|| t("Darin ist ein Laufwerk eingehängt.", "A drive is mounted in it."))
 }
 
 #[cfg(windows)]
@@ -38,8 +64,8 @@ fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
             ));
         }
     }
-    let needed = |p: &Path| needed_by_windows(p, |k| std::env::var_os(k).map(PathBuf::from));
-    needed(path).then(|| {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    needed_by_windows(path, tree.node(id).is_dir(), var).then(|| {
         t(
             "Windows oder installierte Programme brauchen diesen Ordner.",
             "Windows or installed programs need this folder.",
@@ -48,17 +74,13 @@ fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
 }
 
 #[cfg(not(windows))]
-fn stays(_: &Tree, _: u32, path: &Path) -> Option<&'static str> {
-    // deleting goes into everything that is mounted below
-    if crate::sys::mounts().iter().any(|m| m.dir.starts_with(path)) {
-        return Some(t("Darin ist ein Laufwerk eingehängt.", "A drive is mounted in it."));
-    }
-    needed_by_linux(path, std::env::var_os("HOME").map(PathBuf::from))
+fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
+    needed_by_linux(path, tree.node(id).is_dir(), std::env::var_os("HOME").map(PathBuf::from))
         .then(|| t("Linux oder installierte Programme brauchen das.", "Linux or installed programs need this."))
 }
 
 #[cfg(not(windows))]
-fn needed_by_linux(path: &Path, home: Option<PathBuf>) -> bool {
+fn needed_by_linux(path: &Path, is_dir: bool, home: Option<PathBuf>) -> bool {
     // these with all that is in them
     let whole = ["/bin", "/boot", "/dev", "/efi", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/run", "/sbin", "/sys"];
     let whole = whole.iter().chain(&["/usr", "/var/lib/dpkg", "/var/lib/rpm", "/var/lib/pacman"]);
@@ -69,14 +91,20 @@ fn needed_by_linux(path: &Path, home: Option<PathBuf>) -> bool {
     }
     // these themselves and everything above them, but not what is in them
     let own = ["/home", "/mnt", "/media", "/opt", "/root", "/run/media", "/srv", "/tmp", "/usr/local", "/var/cache"];
-    let own = own.iter().chain(&["/var/lib/dpkg", "/var/log", "/var/tmp"]).map(PathBuf::from);
-    let of_home = home.iter().flat_map(|h| [".config", ".local/share", ".local/bin"].map(|d| h.join(d)));
+    let own = own.iter().chain(&["/var/home", "/var/lib/dpkg", "/var/log", "/var/tmp"]).map(PathBuf::from);
+    // with `sudo` HOME is that of the administrator, so every folder where homes lie counts as one, on Fedora Atomic too
+    let of_others = ["/home", "/var/home"].iter().filter(|_| is_dir).filter_map(|all| {
+        let name = path.strip_prefix(all).ok()?.components().next()?;
+        Some(Path::new(all).join(name))
+    });
+    let homes = home.into_iter().chain(of_others);
+    let of_home = homes.flat_map(|h| [".config", ".local/share", ".local/bin"].map(|d| h.join(d)));
     own.chain(of_home).any(|p| p.starts_with(path))
 }
 
 /// `var` gives the folders of the system by the names of their environment variables.
 #[cfg(windows)]
-fn needed_by_windows(path: &Path, var: impl Fn(&str) -> Option<PathBuf>) -> bool {
+fn needed_by_windows(path: &Path, is_dir: bool, var: impl Fn(&str) -> Option<PathBuf>) -> bool {
     let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
     let path = low(path);
     let windows = var("SystemRoot").map(|p| low(&p));
@@ -102,15 +130,36 @@ fn needed_by_windows(path: &Path, var: impl Fn(&str) -> Option<PathBuf>) -> bool
         return true;
     }
     // these themselves and everything above them, but not what is in them
-    let own =
-        ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
-    own.iter().filter_map(|k| var(k)).any(|p| low(&p).starts_with(&path))
+    let own = [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "PUBLIC",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ];
+    // when another account confirmed the question of Windows, USERPROFILE is that of the administrator, so every folder
+    // beside it or beside the public one counts as one
+    let of_others = ["USERPROFILE", "PUBLIC"].iter().filter(|_| is_dir).filter_map(|k| {
+        // one that lies right on a drive says nothing about the folders beside it
+        let all = low(var(k)?.parent().filter(|all| all.parent().is_some())?);
+        let name = path.strip_prefix(&all).ok()?.components().next()?;
+        Some(all.join(name).join("appdata"))
+    });
+    let of_others = of_others.flat_map(|data| ["local", "roaming"].map(|d| data.join(d)));
+    own.iter().filter_map(|k| var(k)).map(|p| low(&p)).chain(of_others).any(|p| p.starts_with(&path))
 }
 
 pub struct Done {
     pub id: u32,
     pub path: PathBuf,
     pub error: Option<String>,
+    /// for certain nothing of it was deleted
+    pub whole: bool,
+    /// more rights could have helped
+    pub denied: bool,
     /// nothing of it is left
     pub gone: bool,
 }
@@ -124,22 +173,37 @@ pub struct Job {
     pub for_good: bool,
 }
 
-/// Works through the list in a thread of its own.
-pub fn start(list: Vec<(u32, PathBuf)>, for_good: bool, wake: impl Fn() + Send + 'static) -> Job {
+/// Works through the list in a thread of its own. The entries lie in the folder `root`, which led to `real` when it was
+/// read.
+pub fn start(
+    root: String,
+    real: Option<PathBuf>,
+    list: Vec<(u32, PathBuf)>,
+    for_good: bool,
+    wake: impl Fn() + Send + 'static,
+) -> Job {
     let (tx, rx) = mpsc::channel();
     let at = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let job = Job { rx, at: at.clone(), stop: stop.clone(), count: list.len(), for_good };
     std::thread::spawn(move || {
         let one = |(id, path): (u32, PathBuf)| {
-            let r = if for_good { remove(&path) } else { trash::delete(&path).map_err(|e| e.to_string()) };
+            let checked = still_there(Path::new(&root), real.as_deref(), &path);
+            let refused = checked.is_err();
+            let r = checked.and_then(|()| if for_good { remove(&path) } else { recycle(&path) });
             at.fetch_add(1, Relaxed);
             wake();
             Done {
                 id,
-                gone: long_path(&path).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+                // `NotFound` would also be a network that is off
+                gone: !refused
+                    && long_path(&path).symlink_metadata().is_err_and(|e| matches!(e.raw_os_error(), Some(2 | 3))),
+                // the last is what `kept` makes of it, not the system
+                whole: refused
+                    || r.as_ref().is_err_and(|e| e.kind() == ErrorKind::Unsupported && e.raw_os_error().is_none()),
                 path,
-                error: r.err(),
+                error: r.as_ref().err().map(reason),
+                denied: r.is_err_and(|e| e.kind() == ErrorKind::PermissionDenied),
             }
         };
         let done = list.into_iter().take_while(|_| !stop.load(Relaxed)).map(one).collect();
@@ -149,26 +213,95 @@ pub fn start(list: Vec<(u32, PathBuf)>, for_good: bool, wake: impl Fn() + Send +
     job
 }
 
-fn remove(path: &Path) -> Result<(), String> {
-    let p = long_path(path);
-    let kind = p.symlink_metadata().map_err(|e| e.to_string())?.file_type();
-    // the standard library never follows a junction or link out of the folder
-    let r = if kind.is_dir() {
-        std::fs::remove_dir_all(&p)
-    } else {
-        std::fs::remove_file(&p).or_else(|e| if kind.is_symlink() { std::fs::remove_dir(&p) } else { Err(e) })
+/// Refuses when the way to this entry leads somewhere else by now. When it was read, there was no link below `root`, so
+/// someone put one there since, and deleting would hit another place, with administrator rights any at all.
+// ponytail: an exchange in the instant between this and the deletion stays possible; only deleting by handle would rule it
+// out. Nor does a path tell drives apart: another one with the same letter goes unnoticed, and one that was mounted on the way
+// since, under Windows only one without a letter
+fn still_there(root: &Path, real: Option<&Path>, path: &Path) -> Result<(), Error> {
+    // one question for the whole way, as there can be thousands of entries
+    let straight = || {
+        let dir = path.parent()?;
+        Some(long_path(dir).canonicalize().ok()? == real?.join(dir.strip_prefix(root).ok()?))
     };
-    r.map_err(|e| e.to_string())
+    let step_by_step = || {
+        let mut below = path.ancestors().skip(1).take_while(|p| *p != root && p.starts_with(root));
+        // some drives never say where a folder really lies, there it is None both times
+        root.canonicalize().ok().as_deref() == real && !below.any(|p| long_path(p).is_symlink())
+    };
+    if straight() == Some(true) || step_by_step() {
+        // a drive may have been mounted since the question
+        #[cfg(not(windows))]
+        if let Some(why) = mounted_in(path, crate::sys::mounts().as_deref()) {
+            return Err(Error::other(why));
+        }
+        return Ok(());
+    }
+    // the folder may be gone, or the network off
+    long_path(root).metadata()?;
+    Err(Error::other(t("Der Ordner führt inzwischen woandershin.", "The folder leads somewhere else by now.")))
+}
+
+fn remove(path: &Path) -> Result<(), Error> {
+    let p = long_path(path);
+    let kind = p.symlink_metadata()?.file_type();
+    // the standard library never follows a junction or link out of the folder
+    if kind.is_dir() {
+        return std::fs::remove_dir_all(&p);
+    }
+    std::fs::remove_file(&p).or_else(|e| if kind.is_symlink() { std::fs::remove_dir(&p) } else { Err(e) })
+}
+
+fn recycle(path: &Path) -> Result<(), Error> {
+    // without this, Windows takes `folder.` on the way for `folder`, and what lies there would go
+    trash::delete(long_path(path)).map_err(kept)
+}
+
+/// Why something did not go to the recycle bin, where possible in the numbers `reason` knows.
+fn kept(e: trash::Error) -> Error {
+    let no_bin = || {
+        let text = t(
+            "Hier geht es nicht in den Papierkorb. Endgültig löschen: Umschalt+Entf.",
+            "The Recycle Bin does not work here. Delete for good: Shift+Del.",
+        );
+        Error::new(ErrorKind::Unsupported, text)
+    };
+    match e {
+        #[cfg(windows)]
+        trash::Error::Os { code, description } => match code as u32 {
+            // the recycle bin has its own: no rights, in use, not there, network gone
+            0x8027_0002 | 0x8027_0021 | 0x8027_0022 => Error::from_raw_os_error(5),
+            0x8027_0027 | 0x8027_0028 => Error::from_raw_os_error(32),
+            0x8027_0023 | 0x8027_0024 => Error::from_raw_os_error(2),
+            0x8027_0025 | 0x8027_0026 => Error::from_raw_os_error(53),
+            // unknown, none on this drive, too large, too deep, not found, and names like `con` or with a dot at the end
+            0x8027_0035..=0x8027_0038 | 0x8027_003A | 0x8007_007B => no_bin(),
+            // one of the system
+            c if c >> 16 == 0x8007 => Error::from_raw_os_error((c & 0xFFFF) as i32),
+            _ => Error::other(description),
+        },
+        #[cfg(not(windows))]
+        trash::Error::Os { description, .. } => Error::other(description),
+        #[cfg(not(windows))]
+        trash::Error::FileSystem { source, .. } => source,
+        trash::Error::Unknown { description } => Error::other(description),
+        // no rights, or a drive that does not say where a folder really lies
+        trash::Error::CanonicalizePath { original } => {
+            original.canonicalize().err().filter(|e| e.kind() == ErrorKind::PermissionDenied).unwrap_or_else(no_bin)
+        }
+        e => Error::other(e.to_string()),
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use crate::sys::tidy;
 
     #[cfg(not(windows))]
     #[test]
     fn linux_stays() {
-        let needed = |p: &str| needed_by_linux(Path::new(p), Some("/home/ich".into()));
+        let needed = |p: &str| needed_by_linux(Path::new(p), true, Some("/home/ich".into()));
         for p in [
             "/",
             "/usr",
@@ -177,16 +310,27 @@ mod tests {
             "/home",
             "/home/ich",
             "/home/ich/.config",
+            "/home/du",
+            "/home/du/.config",
+            "/home/du/.local",
+            "/var/home",
+            "/var/home/du/.local/share",
             "/var",
             "/var/lib",
             "/usr/local",
         ] {
             assert!(needed(p), "{p}");
         }
+        // with `sudo`
+        let needed_with_sudo = |p: &str, is_dir| needed_by_linux(Path::new(p), is_dir, Some("/root".into()));
+        assert!(needed_with_sudo("/home/ich/.config", true) && needed_with_sudo("/home/ich", true));
+        assert!(!needed_with_sudo("/home/backup.tar.gz", false));
         for p in [
             "/home/ich/Downloads",
             "/home/ich/.cache",
             "/home/ich/.config/x",
+            "/home/du/Downloads",
+            "/home/du/.config/x",
             "/opt/spiel",
             "/var/log/alt.gz",
             "/usr/local/x",
@@ -194,6 +338,15 @@ mod tests {
         ] {
             assert!(!needed(p), "{p}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn what_holds_a_drive_stays() {
+        let mount = crate::sys::Mount { dir: "/a/b/c".into(), source: String::new(), system: String::new() };
+        let stays = |path: &str| mounted_in(Path::new(path), Some(std::slice::from_ref(&mount))).is_some();
+        assert!(stays("/a/b") && stays("/a/b/c") && !stays("/a/b/c/d") && !stays("/a/x"));
+        assert!(mounted_in(Path::new("/a/x"), None).is_some());
     }
 
     #[cfg(windows)]
@@ -208,6 +361,25 @@ mod tests {
                 _ => return None,
             }))
         };
+        // another account confirmed the question for administrator rights
+        let of_admin = |k: &str| match k {
+            "USERPROFILE" => Some(r"E:\Konten\Admin".into()),
+            "PUBLIC" => Some(r"D:\Public".into()),
+            _ => var(k),
+        };
+        let needed = |p: &str, is_dir| needed_by_windows(Path::new(p), is_dir, of_admin);
+        for p in ["", r"\ich", r"\ICH\AppData", r"\ich\AppData\Local", r"\ich\AppData\Roaming"] {
+            assert!(needed(&format!(r"E:\Konten{p}"), true), "{p}");
+        }
+        for p in [r"E:\Konten\ich\Downloads", r"E:\Konten\ich\AppData\Local\Temp", r"E:\Spiele", r"D:\Spiele"] {
+            assert!(!needed(p, true), "{p}");
+        }
+        assert!(!needed(r"E:\Konten\sicherung.zip", false));
+        // the own folder lies on another drive than those of the others
+        let apart = |k: &str| if k == "PUBLIC" { Some(r"D:\Leute\Public".into()) } else { var(k) };
+        for (p, stays) in [("", true), (r"\Public", true), (r"\anna", true), (r"\anna\Bilder", false)] {
+            assert_eq!(needed_by_windows(Path::new(&format!(r"D:\Leute{p}")), true, apart), stays, "{p}");
+        }
         for p in [
             r"C:\Windows",
             r"c:\windows\System32\drivers",
@@ -219,7 +391,7 @@ mod tests {
             r"C:\Program Files",
             r"C:\",
         ] {
-            assert!(needed_by_windows(Path::new(p), var), "{p}");
+            assert!(needed_by_windows(Path::new(p), true, var), "{p}");
         }
         for p in [
             r"C:\Windows\Temp\x",
@@ -228,13 +400,124 @@ mod tests {
             r"C:\Program Files\Spiel",
             r"D:\Windows",
         ] {
-            assert!(!needed_by_windows(Path::new(p), var), "{p}");
+            assert!(!needed_by_windows(Path::new(p), true, var), "{p}");
         }
+    }
+
+    /// A new folder, by the name the program would read it with.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}{}", std::process::id()));
+        // an earlier run may have broken off
+        let _ = std::fs::remove_dir_all(long_path(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        tidy(&text(&dir)).into()
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_str().unwrap().into()
+    }
+
+    /// A junction, for which Windows needs no rights, or a symbolic link.
+    pub fn link(from: &Path, to: &Path) {
+        #[cfg(windows)]
+        {
+            let made =
+                std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(from).arg(to).output().unwrap();
+            assert!(made.status.success());
+        }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(to, from).unwrap();
+    }
+
+    fn led_to(root: &Path) -> Option<PathBuf> {
+        root.canonicalize().ok()
+    }
+
+    fn delete(root: &Path, real: Option<PathBuf>, path: &Path, for_good: bool) -> Done {
+        let job = start(text(root), real, vec![(1, path.into())], for_good, || {});
+        job.rx.recv().unwrap().pop().unwrap()
+    }
+
+    #[cfg(windows)]
+    const NO_BIN: Option<&str> = Some("Hier geht es nicht in den Papierkorb. Endgültig löschen: Umschalt+Entf.");
+    const ELSEWHERE: Option<&str> = Some("Der Ordner führt inzwischen woandershin.");
+
+    #[test]
+    fn a_folder_exchanged_for_a_link_is_left_alone() {
+        let dir = folder("platzwart-tausch-");
+        let keep = dir.join("bleibt").join("tief");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::write(keep.join("wichtig"), "x").unwrap();
+        let was = dir.join("war_ordner");
+        std::fs::create_dir_all(was.join("tief")).unwrap();
+        // below the folder that was read, that folder itself, and above it
+        let roots = [dir.clone(), was.clone(), was.join("tief")].map(|root| (led_to(&root), root));
+        std::fs::remove_dir_all(&was).unwrap();
+        link(&was, &dir.join("bleibt"));
+        for (real, root) in &roots {
+            for for_good in [true, false] {
+                for name in ["wichtig", "fehlt"] {
+                    let done = delete(root, real.clone(), &was.join("tief").join(name), for_good);
+                    assert_eq!(done.error.as_deref(), ELSEWHERE);
+                    assert!(!done.gone && done.whole && keep.join("wichtig").exists());
+                }
+            }
+        }
+        // when the folder that was read is gone altogether, that is what is said
+        let gone = dir.join("weg");
+        let done = delete(&gone, roots[1].0.clone(), &gone.join("x"), true);
+        assert!(!done.gone && done.error.as_deref() == Some("Das gibt es nicht (mehr)."));
+        // a link that was there from the start is no hindrance
+        let root = was.join("tief");
+        assert!(delete(&root, led_to(&root), &root.join("wichtig"), true).gone);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The way over the network and drives without a letter, where this computer has them.
+    #[cfg(windows)]
+    #[test]
+    fn exchanged_where_windows_says_less() {
+        let dir = folder("platzwart-weit-");
+        let far = text(&dir).replacen("C:", r"\\localhost\c$", 1);
+        if far.starts_with(r"\\") && Path::new(&far).is_dir() {
+            let was = Path::new(&far).join("war_ordner");
+            std::fs::create_dir_all(dir.join("bleibt")).unwrap();
+            std::fs::write(dir.join("bleibt").join("wichtig"), "x").unwrap();
+            std::fs::create_dir(&was).unwrap();
+            std::fs::write(was.join("weg"), "x").unwrap();
+            let real = led_to(&was);
+            // there is no recycle bin on the network
+            let done = delete(&was, real.clone(), &was.join("weg"), false);
+            assert!(done.error.as_deref() == NO_BIN && done.whole && !done.gone, "{:?}", done.error);
+            assert!(delete(&was, real.clone(), &was.join("weg"), true).gone);
+            std::fs::remove_dir(&was).unwrap();
+            link(&dir.join("war_ordner"), &dir.join("bleibt"));
+            assert_eq!(delete(&was, real, &was.join("wichtig"), true).error.as_deref(), ELSEWHERE);
+            assert!(dir.join("bleibt").join("wichtig").exists());
+            std::fs::remove_dir(&was).unwrap();
+        }
+        let volumes =
+            String::from_utf8_lossy(&std::process::Command::new("mountvol").output().unwrap().stdout).into_owned();
+        let volumes = volumes.lines().map(str::trim).filter(|l| l.starts_with(r"\\?\Volume{"));
+        for volume in volumes.map(Path::new).filter(|v| v.is_dir()) {
+            let was = dir.join("war_laufwerk");
+            std::fs::create_dir(&was).unwrap();
+            let real = led_to(&was);
+            std::fs::remove_dir(&was).unwrap();
+            link(&was, volume);
+            // nothing has this name, should it be tried after all
+            let nothing = was.join("platzwart gibt es hier nicht");
+            assert_eq!(delete(&was, real, &nothing, true).error.as_deref(), ELSEWHERE, "{volume:?}");
+            // but read like this, it can be tried
+            assert!(delete(&was, led_to(&was), &nothing, true).gone);
+            std::fs::remove_dir(&was).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn removes_for_good_but_not_through_junctions() {
-        let dir = std::env::temp_dir().join(format!("platzwart-clean-{}", std::process::id()));
+        let dir = folder("platzwart-clean-");
         let (keep, go) = (dir.join("bleibt"), dir.join("weg"));
         std::fs::create_dir_all(&keep).unwrap();
         std::fs::create_dir_all(go.join("tief")).unwrap();
@@ -244,34 +527,91 @@ mod tests {
         let mut rights = locked.metadata().unwrap().permissions();
         rights.set_readonly(true);
         std::fs::set_permissions(&locked, rights).unwrap();
-        #[cfg(windows)]
-        {
-            let made = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(go.join("link"))
-                .arg(&keep)
-                .output()
-                .unwrap();
-            assert!(made.status.success());
-        }
-        #[cfg(not(windows))]
-        std::os::unix::fs::symlink(&keep, go.join("link")).unwrap();
-        let done = start(vec![(7, go.clone()), (8, dir.join("fehlt"))], true, || {}).rx.recv().unwrap();
+        link(&go.join("link"), &keep);
+        let list = vec![(7, go.clone()), (8, dir.join("fehlt"))];
+        let done = start(text(&dir), led_to(&dir), list, true, || {}).rx.recv().unwrap();
         assert!(done[0].gone && done[0].error.is_none() && done[0].id == 7 && !go.exists());
         assert!(done[1].gone && done[1].error.is_some());
         assert!(keep.join("wichtig").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn what_another_program_uses_stays() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("platzwart-benutzt-");
+        let file = dir.join("offen");
+        std::fs::write(&file, "x").unwrap();
+        let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        for for_good in [true, false] {
+            // the file itself, and the folder it lies in
+            for d in [&file, &dir].map(|path| delete(&dir, led_to(&dir), path, for_good)) {
+                assert_eq!(d.error.as_deref(), Some("Ein anderes Programm benutzt es gerade."));
+                assert!(!d.gone && !d.denied);
+            }
+        }
+        drop(open);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_the_bin_says() {
+        let say = |code: u32| reason(&kept(trash::Error::Os { code: code as i32, description: "raw".into() }));
+        assert_eq!([0x8027_0021, 0x8007_0005].map(say), ["Der Zugriff ist gesperrt."; 2]);
+        for code in [0x8027_0036, 0x8027_0037, 0x8027_0038, 0x8027_003A, 0x8007_007B] {
+            assert_eq!(Some(&*say(code)), NO_BIN, "{code:x}");
+        }
+        assert_eq!([0x8027_0034, 0x8027_0039].map(say), ["raw"; 2]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn names_the_bin_does_not_take() {
+        let dir = folder("platzwart-namen-");
+        for name in ["ordner.", "ordner"] {
+            std::fs::create_dir(long_path(&dir.join(name))).unwrap();
+            std::fs::write(long_path(&dir.join(name).join("a.txt")), "a").unwrap();
+        }
+        for name in ["punkt.", "con", "leer "] {
+            std::fs::write(long_path(&dir.join(name)), "x").unwrap();
+        }
+        for name in [r"ordner.\a.txt", "punkt.", "con", "leer "] {
+            let done = delete(&dir, led_to(&dir), &dir.join(name), false);
+            assert!(dir.join("ordner").join("a.txt").exists(), "Windows takes one folder for the other");
+            assert!(done.error.as_deref() == NO_BIN && done.whole && !done.gone, "{name}: {:?}", done.error);
+            assert!(delete(&dir, led_to(&dir), &dir.join(name), true).gone);
+        }
+        std::fs::remove_dir_all(long_path(&dir)).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_folder_is_no_missing_bin() {
+        let dir = folder("platzwart-gesperrt-");
+        let deep = dir.join("zu").join("tief");
+        std::fs::create_dir_all(&deep).unwrap();
+        let rights = |args: &[&str]| {
+            let done = std::process::Command::new("icacls").arg(dir.join("zu")).args(args).output().unwrap();
+            assert!(done.status.success());
+        };
+        rights(&["/deny", "*S-1-1-0:(OI)(CI)F"]);
+        let done = delete(&dir, led_to(&dir), &deep.join("fehlt"), false);
+        // an administrator may get in all the same
+        let open = led_to(&deep).is_some();
+        rights(&["/remove:d", "*S-1-1-0"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(open || done.denied && done.error.as_deref() == Some("Der Zugriff ist gesperrt."), "{:?}", done.error);
+    }
+
     #[test]
     fn the_bin_can_give_it_back() {
-        let name = format!("platzwart_papierkorb_{}", std::process::id());
-        let dir = std::env::temp_dir().join(&name);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = folder("platzwart_papierkorb_");
         std::fs::write(dir.join("a.txt"), "a").unwrap();
-        let done = start(vec![(1, dir.clone())], false, || {}).rx.recv().unwrap();
-        assert!(done[0].gone && !dir.exists(), "{:?}", done[0].error);
-        let mine: Vec<_> = trash::os_limited::list().unwrap().into_iter().filter(|i| i.name == *name).collect();
+        let done = delete(&dir, led_to(&dir), &dir, false);
+        assert!(done.gone && !dir.exists(), "{:?}", done.error);
+        let mine: Vec<_> = trash::os_limited::list().unwrap().into_iter().filter(|i| dir.ends_with(&i.name)).collect();
         assert_eq!(mine.len(), 1);
         trash::os_limited::restore_all(mine).unwrap();
         assert!(dir.join("a.txt").exists());

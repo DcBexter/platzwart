@@ -4,13 +4,13 @@
 use crate::scan::{self, Drive};
 use crate::text::{bytes, count, date, decimal, files, freed_note, t};
 use crate::tree::{DENIED, GONE, NONE, Tree};
-use crate::update::PROGRAM;
-use crate::{News, Read, Scan, Settings, Show, bar, clean, dups, entry_name, folder_of, harmless, largest};
-use crate::{compared, is_set, part, percent, save_no_update_look, settings_file, summary, sys};
+use crate::update::{self, PROGRAM};
+use crate::{News, Settings, Show, bar, clean, dups, entry_name, folder_of, harmless, largest};
+use crate::{compared, is_set, part, percent, save_no_update_look, settings_file, so_far, summary, sys};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::HashSet;
@@ -44,7 +44,7 @@ struct About {
 struct Tui {
     drives: Vec<Drive>,
     drives_rx: Option<mpsc::Receiver<Vec<Drive>>>,
-    scan: Option<Scan>,
+    scan: Option<scan::Job>,
     tree: Option<Arc<Tree>>,
     took: Duration,
     /// total and free bytes of the drive
@@ -61,6 +61,7 @@ struct Tui {
     /// the first row on the screen, and how many fit
     top: usize,
     high: usize,
+    /// what happened, and perhaps on a second line the path it is about
     note: String,
     bad: bool,
     /// the search for files with the same content, and what it found
@@ -98,7 +99,7 @@ impl Tui {
     fn new(path: Option<String>, show: Show) -> Tui {
         let mut s = Tui { show, ..Default::default() };
         s.load_drives();
-        s.scan = path.map(|p| Scan::start(p, None));
+        s.scan = path.map(|p| scan::start(p, None, || {}));
         s
     }
 
@@ -127,17 +128,26 @@ impl Tui {
     }
 
     fn load_drives(&mut self) {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || tx.send(sys::drives()));
-        self.drives_rx = Some(rx);
+        self.drives_rx = Some(scan::drives(&self.drives, || {}));
+    }
+
+    /// The same drive stays chosen, wherever it stands now.
+    fn set_drives(&mut self, new: Vec<Drive>) {
+        let old = std::mem::replace(&mut self.drives, new);
+        if self.tree.is_none() {
+            let same = old.get(self.at).and_then(|o| self.drives.iter().position(|d| d.path == o.path));
+            self.at = same.unwrap_or(self.at).min(self.drives.len().saturating_sub(1));
+        }
     }
 
     // ---- what the background brings
 
     fn collect(&mut self) {
         self.news.wait(Duration::ZERO);
-        if let Some(d) = self.drives_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            (self.drives, self.drives_rx) = (d, None);
+        match self.drives_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(d)) => self.set_drives(d),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.drives_rx = None,
+            _ => {}
         }
         if let Some(r) = self.scan.as_ref().and_then(|s| s.rx.try_recv().ok())
             && let Some(s) = self.scan.take()
@@ -169,11 +179,11 @@ impl Tui {
         }
     }
 
-    fn scanned(&mut self, s: Scan, (r, took): Read) {
+    fn scanned(&mut self, s: scan::Job, (r, took): scan::Read) {
         // the scan may have written about a file table it could not read
         self.stale = true;
         match (r, s.into, &mut self.tree) {
-            (Err(e), ..) => self.warn(format!("{}: {e}", s.path)),
+            (Err(e), ..) => self.warn(format!("{e}\n{}", s.path)),
             (Ok((new, _)), Some(id), Some(tree)) => {
                 Arc::make_mut(tree).replace(id, new);
                 self.new_tree();
@@ -209,20 +219,21 @@ impl Tui {
     fn deleted(&mut self, done: Vec<clean::Done>, for_good: bool) {
         let Some(tree) = &mut self.tree else { return };
         let tree = Arc::make_mut(tree);
-        let (mut gone, mut freed, mut bad) = (Vec::new(), 0, Vec::new());
+        let (mut gone, mut freed, mut bad, mut again) = (Vec::new(), 0, Vec::new(), None);
         for d in done {
             if d.gone {
                 freed += tree.node(d.id).alloc;
                 gone.push(d.id);
                 continue;
             }
-            // some of the folder may be gone all the same
-            if tree.node(d.id).is_dir() {
-                self.scan = Some(Scan::start(d.path.display().to_string(), Some(d.id)));
+            if !d.whole && tree.node(d.id).is_dir() {
+                // only files can be deleted together, of folders there is just this one
+                again = Some(d.id);
             }
-            bad.push(format!("{}: {}", d.path.display(), d.error.unwrap_or_default()));
+            bad.push(format!("{}\n{}", d.error.unwrap_or_default(), d.path.display()));
         }
         tree.remove(&gone);
+        self.scan = again.map(|id| scan::start(tree.path_of(id).display().to_string(), Some(id), || {}));
         self.space = self.space.and(sys::space(&tree.path));
         self.marked.clear();
         self.changed();
@@ -358,6 +369,10 @@ impl Tui {
         if let Some(j) = self.job.as_ref().filter(|_| k.code == KeyCode::Esc) {
             return j.stop.store(true, Relaxed);
         }
+        self.key_list(k);
+    }
+
+    fn key_list(&mut self, k: KeyEvent) {
         let dups = self.show == Show::Dups && self.tree.is_some();
         let page = self.high.max(1);
         let last = self.len().saturating_sub(1);
@@ -452,7 +467,7 @@ impl Tui {
     fn open(&mut self) {
         let Some(tree) = &self.tree else {
             if let Some(d) = self.drives.get(self.at) {
-                self.scan = Some(Scan::start(d.path.clone(), None));
+                self.scan = Some(scan::start(d.path.clone(), None, || {}));
             }
             return;
         };
@@ -493,7 +508,10 @@ impl Tui {
             // duplicates lie in all folders
             let dir = if self.show == Show::Dups { tree.root } else { self.dir };
             let into = Some(dir).filter(|&d| d != tree.root);
-            self.scan = Some(Scan::start(tree.path_of(dir).display().to_string(), into));
+            let path = tree.path_of(dir).display().to_string();
+            // what was read first may be a link by now, and what must stay is only recognized without links
+            let path = if into.is_none() { sys::tidy(&path) } else { path };
+            self.scan = Some(scan::start(path, into, || {}));
         }
     }
 
@@ -505,11 +523,13 @@ impl Tui {
             self.rows.get(self.at).copied().into_iter().collect()
         };
         let (all, mut why) = (ids.len(), None);
+        let protected = clean::protected(tree);
         ids.retain(|&i| {
-            let needed = clean::protected(tree, i);
+            let needed = protected(i);
             why = why.or(needed);
             needed.is_none()
         });
+        drop(protected);
         ids.sort_by_key(|&i| (std::cmp::Reverse(tree.node(i).alloc), i));
         if !ids.is_empty() {
             self.ask = Some(Ask { stay: all - ids.len(), ids, for_good });
@@ -521,7 +541,7 @@ impl Tui {
     fn delete(&mut self, ask: Ask) {
         let Some(tree) = &self.tree else { return };
         let list = ask.ids.into_iter().map(|i| (i, tree.path_of(i))).collect();
-        self.job = Some(clean::start(list, ask.for_good, || {}));
+        self.job = Some(clean::start(tree.path.clone(), tree.real.clone(), list, ask.for_good, || {}));
     }
 
     /// Groups of which no file would be left.
@@ -566,7 +586,7 @@ impl Tui {
             return f.render_widget(text.scroll((about.top, 0)), inner);
         }
         let [info, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
-        f.render_widget(self.info(info.width as usize), info);
+        f.render_widget(Paragraph::new(self.info(info.width as usize)).wrap(Wrap { trim: false }), info);
         self.high = body.height as usize;
         // the chosen row must be seen
         self.top = self.top.min(self.at).max((self.at + 1).saturating_sub(self.high.max(1)));
@@ -675,46 +695,45 @@ impl Tui {
         l
     }
 
-    /// The line above the list: a message, the search, or how full the drive is.
-    fn info(&self, width: usize) -> Line<'static> {
+    /// Above the list: a message, the search, or how full the drive is.
+    fn info(&self, width: usize) -> Text<'static> {
         if let Some(j) = &self.job {
-            let what = if j.for_good {
-                t("Wird gelöscht …", "Being deleted …")
-            } else {
-                t("Kommt in den Papierkorb …", "Goes into the recycle bin …")
-            };
-            let how_far = format!("  {}/{}  Esc {}", j.at.load(Relaxed), j.count, t("bricht ab", "stops"));
-            return Line::from(vec![what.yellow(), if j.count > 1 { how_far.dim() } else { "".into() }]);
+            return job_info(j).into();
         }
         if let Some(s) = &self.scan {
-            return format!("{} {}", t("Wird neu eingelesen:", "Reading again:"), s.so_far()).yellow().into();
+            return format!("{} {}", t("Wird neu eingelesen:", "Reading again:"), so_far(&s.p)).yellow().into();
         }
         if !self.note.is_empty() {
-            let note = harmless(&self.note);
-            return if self.bad { note.red().into() } else { note.green().into() };
+            let (what, path) = self.note.split_once('\n').unwrap_or((&self.note, ""));
+            let note = Text::from_iter([harmless(what), end_of(harmless(path), width)]);
+            return if self.bad { note.red() } else { note.green() };
         }
         if self.tree.is_none() {
             return t("Welches Laufwerk?", "Which drive?").bold().into();
         }
         if self.show == Show::Dups {
-            return self.info_dups(width);
+            return self.info_dups(width).into();
         }
         if self.show == Show::Files {
-            let what = if self.query.is_empty() && !self.typing {
-                t("Größte Dateien", "Largest files").bold()
-            } else {
-                format!("/{}", self.query).bold()
-            };
-            let cursor = if self.typing { "▏" } else { "" };
-            let found = format!("   {} · {}", files(self.found.0 as u64), bytes(self.found.1));
-            return Line::from(vec![what, cursor.cyan(), found.dim()]);
+            return self.info_files().into();
         }
-        let Some((total, free)) = self.space else { return Line::default() };
+        let Some((total, free)) = self.space else { return Text::default() };
         let used = part(total.saturating_sub(free), total);
         let text = format!("  {} {} {}", bytes(free), t("frei von", "free of"), bytes(total));
         let mut l = Line::from(bar_spans(used, width.saturating_sub(text.chars().count()).min(60), full_color(used)));
         l.push_span(text.dim());
-        l
+        l.into()
+    }
+
+    fn info_files(&self) -> Line<'static> {
+        let what = if self.query.is_empty() && !self.typing {
+            t("Größte Dateien", "Largest files").bold()
+        } else {
+            format!("/{}", self.query).bold()
+        };
+        let cursor = if self.typing { "▏" } else { "" };
+        let found = format!("   {} · {}", files(self.found.0 as u64), bytes(self.found.1));
+        Line::from(vec![what, cursor.cyan(), found.dim()])
     }
 
     fn info_dups(&self, width: usize) -> Line<'static> {
@@ -795,22 +814,11 @@ impl Tui {
         let rows = shown.map(|i| {
             let id = self.rows[i];
             let n = tree.node(id);
-            let (name, share) = (entry_name(tree, id), part(n.alloc, whole));
-            let name = if n.is(DENIED) {
-                name.yellow()
-            } else if n.is_dir() {
-                name.blue().bold()
-            } else {
-                name.into()
-            };
-            let mut name = Line::from(name);
-            if by_file {
-                name.push_span(format!("  {}", folder_of(tree, id)).dim());
-            }
+            let share = part(n.alloc, whole);
             let below = if n.is_dir() { files(n.files as u64) } else { String::new() };
             Row::new([
                 mark(i == self.at),
-                Cell::from(name),
+                Cell::from(entry_line(tree, id, by_file)),
                 right(below).dim(),
                 right(bytes(n.alloc)),
                 Line::from(bar_spans(share, bar_width, Color::Cyan)).into(),
@@ -858,6 +866,35 @@ impl Tui {
     }
 }
 
+/// The line while files go to the recycle bin or are deleted for good.
+fn job_info(j: &clean::Job) -> Line<'static> {
+    let what = if j.for_good {
+        t("Wird gelöscht …", "Being deleted …")
+    } else {
+        t("Kommt in den Papierkorb …", "Goes into the recycle bin …")
+    };
+    let how_far = format!("  {}/{}  Esc {}", j.at.load(Relaxed), j.count, t("bricht ab", "stops"));
+    Line::from(vec![what.yellow(), if j.count > 1 { how_far.dim() } else { "".into() }])
+}
+
+/// The name of an entry: yellow when denied, blue for a folder, and in the files list the folder it lies in.
+fn entry_line(tree: &Tree, id: u32, by_file: bool) -> Line<'static> {
+    let n = tree.node(id);
+    let name = entry_name(tree, id);
+    let name = if n.is(DENIED) {
+        name.yellow()
+    } else if n.is_dir() {
+        name.blue().bold()
+    } else {
+        name.into()
+    };
+    let mut name = Line::from(name);
+    if by_file {
+        name.push_span(format!("  {}", folder_of(tree, id)).dim());
+    }
+    name
+}
+
 fn mark(on: bool) -> Cell<'static> {
     if on { "▸".cyan().bold().into() } else { "".into() }
 }
@@ -880,15 +917,16 @@ fn bar_spans(part: f64, width: usize, color: Color) -> Vec<Span<'static>> {
     vec![full.fg(color), rest.dim()]
 }
 
-fn progress(f: &mut Frame, area: Rect, s: &Scan) {
+fn progress(f: &mut Frame, area: Rect, s: &scan::Job) {
     // only the file table knows how much is still to come; otherwise what is used says it
     let table = s.p.done.load(Relaxed) as f64 / 1000.0;
-    let used = sys::space(&s.path).filter(|_| scan::is_drive(&s.path)).map_or(0, |(total, free)| total - free);
+    let drive = table == 0.0 && scan::is_drive(&s.path);
+    let used = drive.then(|| sys::space(&s.path)).flatten().map_or(0, |(total, free)| total - free);
     let done = if table > 0.0 || used == 0 { table } else { part(s.p.bytes.load(Relaxed), used) };
     let mut lines = vec![
         Line::from(harmless(&s.path).bold()),
         Line::default(),
-        Line::from(format!("{} · {} s", s.so_far(), decimal(s.since.elapsed().as_secs_f64(), 1))),
+        Line::from(format!("{} · {} s", so_far(&s.p), decimal(s.since.elapsed().as_secs_f64(), 1))),
     ];
     if done > 0.0 {
         let width = (area.width as usize).min(48);
@@ -909,14 +947,14 @@ fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str)
     let state = if looking {
         Line::from(format!("{} …", say("Looking for updates")).yellow())
     } else if !note.is_empty() {
-        harmless(note).into()
+        harmless(&note.replace('\n', "  ")).into()
     } else if let Some(v) = &news.found {
         Line::from(say("Version {} is here").replace("{}", v).yellow().bold())
     } else {
         Line::default()
     };
     let by_variable = t(" (PLATZWART_NO_UPDATE_CHECK ist gesetzt)", " (PLATZWART_NO_UPDATE_CHECK is set)");
-    let by_variable = if is_set("PLATZWART_NO_UPDATE_CHECK") { by_variable } else { "" };
+    let by_variable = if update::is_off_by_variable() { by_variable } else { "" };
     vec![
         Line::from(vec![PROGRAM.name.cyan().bold(), format!("  Version {version}").into()]),
         say(PROGRAM.about).into(),
@@ -1083,7 +1121,7 @@ mod tests {
         for (w, h) in [(1, 1), (3, 2), (12, 4), (40, 8), (300, 90)] {
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             term.draw(|f| s.draw(f)).unwrap();
-            let scan = Scan::start(".".into(), None);
+            let scan = scan::start(".".into(), None, || {});
             s.scan = Some(scan);
             term.draw(|f| s.draw(f)).unwrap();
             s.scan.take().unwrap().p.stop.store(true, Relaxed);
@@ -1142,6 +1180,30 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Someone moved the folder and left a link in its place: once it is read again, deleting works.
+    #[test]
+    fn a_folder_that_became_a_link() {
+        let dir = std::env::temp_dir().join(format!("platzwart-tui-umzug-{}", std::process::id()));
+        let (was, now) = (dir.join("vorher"), dir.join("nachher"));
+        std::fs::create_dir_all(&was).unwrap();
+        std::fs::write(was.join("weg.bin"), vec![1; 9_000]).unwrap();
+        let mut s = Tui::new(Some(sys::tidy(was.to_str().unwrap())), Show::Folders);
+        settle(&mut s);
+        std::fs::rename(&was, &now).unwrap();
+        clean::tests::link(&was, &now);
+        let delete = [KeyCode::Char('D'), KeyCode::Char('j')];
+        press(&mut s, &delete);
+        settle(&mut s);
+        assert!(s.note.contains("woandershin") && now.join("weg.bin").exists());
+        press(&mut s, &[KeyCode::Char('r')]);
+        settle(&mut s);
+        assert_eq!(s.tree.as_ref().unwrap().path, sys::tidy(now.to_str().unwrap()));
+        press(&mut s, &delete);
+        settle(&mut s);
+        assert!(!now.join("weg.bin").exists(), "{}", s.note);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn about_and_the_switch_for_updates() {
         let dir = std::env::temp_dir().join(format!("platzwart-tui-about-{}", std::process::id()));
@@ -1173,8 +1235,55 @@ mod tests {
     }
 
     #[test]
+    fn the_same_drive_stays_chosen() {
+        let list = |paths: &str| -> Vec<Drive> {
+            let one = |p: &str| Drive {
+                path: p.into(),
+                label: String::new(),
+                system: String::new(),
+                total: 2,
+                free: 1,
+                local: true,
+            };
+            paths.split_whitespace().map(one).collect()
+        };
+        let mut s = Tui { drives: list("C D F"), at: 2, ..Default::default() };
+        for (new, at) in [("C D E F Z", 3), ("C F", 1), ("C", 0), ("", 0), ("C D", 0)] {
+            s.set_drives(list(new));
+            assert_eq!(s.at, at, "{new}");
+        }
+        assert!(picture(&mut s).contains("1/2"));
+    }
+
+    #[test]
     fn long_paths_show_their_end() {
         assert_eq!((end_of("abc".into(), 3), end_of("abcd".into(), 3)), ("abc".into(), "…cd".into()));
+    }
+
+    #[test]
+    fn why_it_failed_is_seen_with_any_path() {
+        let deep = std::path::Path::new(&"ein Ordner mit langem Namen/".repeat(9)).join("Rechnung.pdf");
+        let why = "Hier geht es nicht in den Papierkorb. Endgültig löschen: Umschalt+Entf.";
+        let left = |id, whole| {
+            let (path, error) = (deep.clone(), Some(why.into()));
+            clean::Done { id, path, error, whole, denied: false, gone: false }
+        };
+        let mut s = Tui { tree: Some(Arc::new(crate::tree::tests::sample())), ..Default::default() };
+        let narrow = |s: &mut Tui| {
+            let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            term.draw(|f| s.draw(f)).unwrap();
+            term.backend().to_string()
+        };
+        // of a folder that is still whole there is nothing to read again
+        s.deleted(vec![left(1, true), left(1, true)], false);
+        let p = narrow(&mut s);
+        assert!(p.contains(why) && p.contains("Rechnung.pdf  (+1)") && s.scan.is_none(), "{p}");
+        s.deleted(vec![left(1, false)], false);
+        assert!(s.scan.take().is_some());
+        let job = scan::start(deep.to_str().unwrap().into(), None, || {});
+        s.scanned(job, (Err("Der Zugriff ist gesperrt.".into()), Duration::ZERO));
+        let p = narrow(&mut s);
+        assert!(p.contains("Der Zugriff ist gesperrt.") && p.contains("Rechnung.pdf"), "{p}");
     }
 
     #[test]

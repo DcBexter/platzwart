@@ -30,8 +30,8 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
-use text::{bytes, count, decimal, files, t};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use text::{bytes, count, decimal, files, reason, t};
 use tree::{DENIED, JUNCTION, Tree};
 
 /// Which list is shown.
@@ -191,35 +191,9 @@ fn summary(tree: &Tree, id: u32, took: Duration) -> String {
     format!("{} · {} · {} s", files(n.files as u64), bytes(n.alloc), decimal(took.as_secs_f64(), 1))
 }
 
-/// What a scan ends with, and how long it took.
-type Read = (Result<(Tree, scan::Way), String>, Duration);
-
-/// Reads in a thread of its own.
-struct Scan {
-    path: String,
-    p: Arc<scan::Progress>,
-    since: Instant,
-    rx: mpsc::Receiver<Read>,
-    /// the folder of the tree that is read again
-    into: Option<u32>,
-}
-
-impl Scan {
-    fn start(path: String, into: Option<u32>) -> Scan {
-        let p = Arc::new(scan::Progress::default());
-        let (tx, rx) = mpsc::channel();
-        let (q, from, since) = (p.clone(), path.clone(), Instant::now());
-        std::thread::spawn(move || {
-            let r = scan::scan(&from, into.is_none() && sys::is_admin(), &q);
-            let _ = tx.send((r, since.elapsed()));
-        });
-        Scan { path, p, since, rx, into }
-    }
-
-    /// "120.000 Dateien · 88,1 GB"
-    fn so_far(&self) -> String {
-        format!("{} · {}", files(self.p.files.load(Relaxed) as u64), bytes(self.p.bytes.load(Relaxed)))
-    }
+/// "120.000 Dateien · 88,1 GB"
+fn so_far(p: &scan::Progress) -> String {
+    format!("{} · {}", files(p.files.load(Relaxed) as u64), bytes(p.bytes.load(Relaxed)))
 }
 
 fn is_set(variable: &str) -> bool {
@@ -244,12 +218,12 @@ struct News {
 impl News {
     fn look(window: &Settings) -> News {
         // with `sudo` the file would belong to the administrator, in the folder of the person
-        if window.no_update_look || is_set("PLATZWART_NO_UPDATE_CHECK") || is_set("SUDO_USER") {
+        if window.no_update_look || update::is_off_by_variable() || is_set("SUDO_USER") {
             return News::default();
         }
         let file = sys::settings_dir().join("cli.json");
         let old: Looked = read_json(&file);
-        let now = chrono::Utc::now().timestamp();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
         let rx = rust_bausteine::update::is_due(old.last, now).then(|| {
             let (tx, rx) = mpsc::channel();
             let found = old.found.clone();
@@ -475,11 +449,12 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
     let colors = bars && ansi && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let mut out = Out { to: io::BufWriter::new(io::stdout().lock()), colors, bars };
     let done = match args.path {
-        None => out.drives(&sys::drives()).and_then(|()| out.to.flush()),
+        // the last list has all that answered
+        None => out.drives(&scan::drives(&[], || {}).iter().last().unwrap_or_default()).and_then(|()| out.to.flush()),
         Some(path) => {
-            let s = Scan::start(path, None);
-            let (read, took) = wait(&s.rx, || s.so_far())?;
-            let tree = Arc::new(read?.0);
+            let s = scan::start(path, None, || {});
+            let (read, took) = wait(&s.rx, || so_far(&s.p))?;
+            let tree = Arc::new(read.map_err(|e| format!("{}: {e}", harmless(&s.path)))?.0);
             let done = if args.show == Show::Dups {
                 let d = dups::start(tree.clone(), window.dup_least, || {});
                 out.dups(&tree, took, &wait(&d.rx, || compared(&d.p))?, args.most)
@@ -501,8 +476,16 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
 fn run(mut args: Args, window: &Settings) -> Result<(), String> {
     if let Some(p) = &mut args.path {
         *p = sys::tidy(p);
-        if !Path::new(p).is_dir() {
-            return Err(format!("{} {}", harmless(p), t("ist kein Ordner.", "is not a folder.")));
+        if p.is_empty() {
+            return Err(t("Der Pfad ist leer.", "The path is empty.").into());
+        }
+        let no = match Path::new(p).metadata() {
+            Ok(m) if m.is_dir() => None,
+            Ok(_) => Some(io::ErrorKind::NotADirectory.into()),
+            Err(e) => Some(e),
+        };
+        if let Some(e) = no {
+            return Err(format!("{}: {}", harmless(p), reason(&e)));
         }
     }
     let person = io::stdout().is_terminal() && io::stderr().is_terminal();
