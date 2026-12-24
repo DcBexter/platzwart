@@ -1,5 +1,6 @@
 //! Reads a drive or folder. Folder by folder (`walk`), only whole NTFS drives with NVMe or a moving head come from their file table (`mft`).
 
+use crate::sys;
 pub use crate::sys::is_drive;
 use crate::tree::Tree;
 pub use crate::walk::long_path;
@@ -65,11 +66,63 @@ pub fn start(path: String, into: Option<u32>, wake: impl Fn() + Send + 'static) 
     let (tx, rx) = mpsc::channel();
     let job = Job { path: path.clone(), p: p.clone(), since, rx, into };
     std::thread::spawn(move || {
-        let r = scan(&path, into.is_none() && crate::sys::is_admin(), &p);
+        let r = scan(&path, into.is_none() && sys::is_admin(), &p);
         let _ = tx.send((r, since.elapsed()));
         wake();
     });
     job
+}
+
+/// Lists the drives in a thread of its own: at once those at this computer, then again with each on the network that
+/// answers. Of those `known` before none vanishes while its answer can still come.
+pub fn drives(known: &[Drive], wake: impl Fn() + Send + 'static) -> mpsc::Receiver<Vec<Drive>> {
+    let (tx, rx) = mpsc::channel();
+    let known = known.to_vec();
+    std::thread::spawn(move || {
+        add_far(sys::near_drives(), sys::far_drives(), &known, Duration::from_secs(10), |all| {
+            let _ = tx.send(all);
+            wake();
+        });
+    });
+    rx
+}
+
+/// `far` gives for each drive on the network its path and the question about it. They come last, always in this order.
+fn add_far<F: FnOnce() -> Option<Drive> + Send + 'static>(
+    near: Vec<Drive>,
+    far: Vec<(String, F)>,
+    known: &[Drive],
+    limit: Duration,
+    show: impl Fn(Vec<Drive>),
+) {
+    let (paths, questions): (Vec<String>, Vec<F>) = far.into_iter().unzip();
+    let mut there: Vec<Option<Drive>> = vec![None; paths.len()];
+    let list = |there: &[Option<Drive>], known: &[Drive]| {
+        let far = there.iter().zip(&paths);
+        let far = far.filter_map(|(d, path)| d.as_ref().or_else(|| known.iter().find(|k| k.path == *path)));
+        near.iter().chain(far).cloned().collect()
+    };
+    show(list(&there, known));
+    for (at, d) in answers(questions, limit) {
+        there[at] = Some(d);
+        show(list(&there, known));
+    }
+    show(list(&there, &[]));
+}
+
+/// Asks everything at once and gives the answers as they come, each with its place. A server that is gone holds a question
+/// forever, but only its thread.
+pub fn answers<T: Send + 'static>(
+    questions: Vec<impl FnOnce() -> Option<T> + Send + 'static>,
+    limit: Duration,
+) -> impl Iterator<Item = (usize, T)> {
+    let (tx, rx) = mpsc::channel();
+    for (at, ask) in questions.into_iter().enumerate() {
+        let tx = tx.clone();
+        std::thread::spawn(move || ask().map(|answer| tx.send((at, answer))));
+    }
+    let end = Instant::now() + limit;
+    std::iter::from_fn(move || rx.recv_timeout(end.saturating_duration_since(Instant::now())).ok())
 }
 
 /// Whether the file table is the better way. Measured with administrator rights on a quiet computer, in seconds
@@ -107,7 +160,7 @@ fn read(path: &str, admin: bool, p: &Progress) -> Result<(Tree, Way), String> {
     #[cfg(windows)]
     if by_table(admin, is_drive(path), crate::walk::nvme(path), crate::walk::spinning(path)) {
         match crate::mft::scan(path.as_bytes()[0] as char, p) {
-            Ok(t) if believable(t.node(t.root).alloc, crate::sys::space(path)) => return Ok((t, Way::Table)),
+            Ok(t) if believable(t.node(t.root).alloc, sys::space(path)) => return Ok((t, Way::Table)),
             // found too much or too little: then something was read wrongly
             Ok(_) => eprintln!("file table: does not match the used space"),
             Err(e) if p.stop.load(Relaxed) => return Err(e),
@@ -149,6 +202,38 @@ mod tests {
         assert!(by_table(true, true, false, true), "moving head");
         assert!(!by_table(true, true, false, false), "SATA SSD");
         assert!(!by_table(false, true, true, false) && !by_table(true, false, true, false));
+    }
+
+    #[test]
+    fn drives_on_the_network_come_one_by_one() {
+        let drive = |path: &str, free| Drive {
+            path: path.into(),
+            label: String::new(),
+            system: String::new(),
+            total: 9,
+            free,
+            local: path == "C",
+        };
+        let look = |known: &[Drive]| {
+            // Y answers late, X not in time, Z at once
+            let far = [("X", 60_000), ("Y", 300), ("Z", 0)].map(|(path, wait)| {
+                let answer = drive(path, 2);
+                (path.to_string(), move || {
+                    std::thread::sleep(Duration::from_millis(wait));
+                    Some(answer)
+                })
+            });
+            let shown = std::cell::RefCell::new(Vec::new());
+            add_far(vec![drive("C", 2)], far.into(), known, Duration::from_secs(1), |all| {
+                let all: Vec<String> = all.iter().map(|d| format!("{}{}", d.path, d.free)).collect();
+                shown.borrow_mut().push(all.join(" "));
+            });
+            shown.into_inner()
+        };
+        assert_eq!(look(&[]), ["C2", "C2 Z2", "C2 Y2 Z2", "C2 Y2 Z2"]);
+        // this computer is up to date at once, the others stay until they have answered or the time is over
+        let known = [drive("C", 1), drive("X", 1), drive("Y", 1), drive("Z", 1), drive("W", 1)];
+        assert_eq!(look(&known), ["C2 X1 Y1 Z1", "C2 X1 Y1 Z2", "C2 X1 Y2 Z2", "C2 Y2 Z2"]);
     }
 
     #[test]

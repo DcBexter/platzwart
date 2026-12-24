@@ -1,17 +1,18 @@
 //! What Linux does for the program: list the drives, show files.
 
-use crate::scan::Drive;
+use crate::scan::{self, Drive};
+use std::collections::BTreeSet;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, mpsc};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Whether the program can ask for administrator rights itself. A whole window with them is not wanted under Linux.
 pub const CAN_ELEVATE: bool = false;
 
-/// Where drives are mounted, as `drives` has seen it last.
-static ROOTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Where drives are mounted that have answered.
+static ROOTS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 const NETWORK: [&str; 8] = ["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone", "9p", "davfs"];
 /// What lies on a device, but is a part of the system or of a program.
@@ -114,22 +115,47 @@ fn label(source: &str) -> Option<String> {
     Some(hit.file_name().to_string_lossy().replace("\\x20", " "))
 }
 
-/// Can take seconds when a network drive does not answer.
-pub fn drives() -> Vec<Drive> {
-    let one = |m: Mount| {
-        let path = m.dir.to_str()?.to_string();
-        let (tx, rx) = mpsc::channel();
-        let from = path.clone();
-        // a server that is gone holds the question forever, but only this thread
-        std::thread::spawn(move || tx.send(space(&from)));
-        let (total, free) = rx.recv_timeout(Duration::from_secs(3)).ok()??;
-        let local = !NETWORK.contains(&&*m.system);
-        let label = label(&m.source).unwrap_or_else(|| if path == "/" { "System".into() } else { String::new() });
-        (total > 0).then_some(Drive { path, label, system: m.system, total, free, local })
+impl Mount {
+    fn is_far(&self) -> bool {
+        NETWORK.contains(&&*self.system)
+    }
+
+    fn drive(self) -> Option<Drive> {
+        let path = self.dir.to_str()?.to_string();
+        let (total, free) = space(&path)?;
+        let local = !self.is_far();
+        let label = label(&self.source).unwrap_or_else(|| if path == "/" { "System".into() } else { String::new() });
+        (total > 0).then_some(Drive { path, label, system: self.system, total, free, local })
+    }
+}
+
+/// The drives at this computer.
+pub fn near_drives() -> Vec<Drive> {
+    near(for_people(mounts()), &ROOTS)
+}
+
+fn near(all: Vec<Mount>, roots: &Mutex<BTreeSet<String>>) -> Vec<Drive> {
+    let there: Vec<PathBuf> = all.iter().map(|m| m.dir.clone()).collect();
+    let questions = all.into_iter().filter(|m| !m.is_far()).map(|m| || m.drive()).collect();
+    let mut found: Vec<_> = scan::answers(questions, Duration::from_secs(3)).collect();
+    found.sort_by_key(|f| f.0);
+    let found: Vec<Drive> = found.into_iter().map(|f| f.1).collect();
+    let mut roots = roots.lock().unwrap_or_else(|e| e.into_inner());
+    // those on the network stay known for as long as they are mounted
+    roots.retain(|r| there.iter().any(|t| t == Path::new(r)));
+    roots.extend(found.iter().map(|d| d.path.clone()));
+    found
+}
+
+/// The drives on the network by their paths, each with the question about it, which can take forever.
+pub fn far_drives() -> Vec<(String, impl FnOnce() -> Option<Drive> + Send + 'static)> {
+    let far = for_people(mounts()).into_iter().filter(Mount::is_far);
+    let ask = |m: Mount| {
+        let d = m.drive()?;
+        ROOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(d.path.clone());
+        Some(d)
     };
-    let all: Vec<Drive> = for_people(mounts()).into_iter().filter_map(one).collect();
-    *ROOTS.lock().unwrap_or_else(|e| e.into_inner()) = all.iter().map(|d| d.path.clone()).collect();
-    all
+    far.map(|m| (m.dir.to_string_lossy().into_owned(), move || ask(m))).collect()
 }
 
 /// The folder of a whole drive.
@@ -225,11 +251,21 @@ mod tests {
 
     #[test]
     fn the_system_drive_is_there() {
-        let all = drives();
-        // deleting asks whether the path that was read is still what `tidy` makes of it
+        let all = near_drives();
+        // what is read goes by the path that `tidy` makes, and by that a drive must still be found among these
         assert!(all.iter().all(|d| tidy(&d.path) == d.path));
         let root = all.iter().find(|d| d.path == "/").unwrap();
         assert!(root.total >= root.free && !root.system.is_empty() && is_drive("/") && !is_drive("/usr"));
+    }
+
+    #[test]
+    fn a_drive_is_known_before_the_network_answers() {
+        let mount = |dir: &str, system: &str| Mount { dir: dir.into(), source: "x".into(), system: system.into() };
+        // one on the network that has answered before, and one that is no longer mounted
+        let roots = Mutex::new(["/tmp", "/weg"].map(String::from).into());
+        let found = near(vec![mount("/usr", "ext4"), mount("/tmp", "nfs4")], &roots);
+        assert_eq!(found.iter().map(|d| &*d.path).collect::<Vec<_>>(), ["/usr"]);
+        assert_eq!(roots.into_inner().unwrap(), ["/tmp", "/usr"].map(String::from).into());
     }
 
     #[test]

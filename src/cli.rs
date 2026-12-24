@@ -449,7 +449,8 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
     let colors = bars && ansi && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let mut out = Out { to: io::BufWriter::new(io::stdout().lock()), colors, bars };
     let done = match args.path {
-        None => out.drives(&sys::drives()).and_then(|()| out.to.flush()),
+        // the last list has all that answered
+        None => out.drives(&scan::drives(&[], || {}).iter().last().unwrap_or_default()).and_then(|()| out.to.flush()),
         Some(path) => {
             let s = scan::start(path, None, || {});
             let (read, took) = wait(&s.rx, || so_far(&s.p))?;

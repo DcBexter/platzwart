@@ -127,17 +127,26 @@ impl Tui {
     }
 
     fn load_drives(&mut self) {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || tx.send(sys::drives()));
-        self.drives_rx = Some(rx);
+        self.drives_rx = Some(scan::drives(&self.drives, || {}));
+    }
+
+    /// The same drive stays chosen, wherever it stands now.
+    fn set_drives(&mut self, new: Vec<Drive>) {
+        let old = std::mem::replace(&mut self.drives, new);
+        if self.tree.is_none() {
+            let same = old.get(self.at).and_then(|o| self.drives.iter().position(|d| d.path == o.path));
+            self.at = same.unwrap_or(self.at).min(self.drives.len().saturating_sub(1));
+        }
     }
 
     // ---- what the background brings
 
     fn collect(&mut self) {
         self.news.wait(Duration::ZERO);
-        if let Some(d) = self.drives_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            (self.drives, self.drives_rx) = (d, None);
+        match self.drives_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(d)) => self.set_drives(d),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.drives_rx = None,
+            _ => {}
         }
         if let Some(r) = self.scan.as_ref().and_then(|s| s.rx.try_recv().ok())
             && let Some(s) = self.scan.take()
@@ -1200,6 +1209,27 @@ mod tests {
         press(&mut s, &[KeyCode::Char('i')]);
         assert!(s.install && s.quit);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_same_drive_stays_chosen() {
+        let list = |paths: &str| -> Vec<Drive> {
+            let one = |p: &str| Drive {
+                path: p.into(),
+                label: String::new(),
+                system: String::new(),
+                total: 2,
+                free: 1,
+                local: true,
+            };
+            paths.split_whitespace().map(one).collect()
+        };
+        let mut s = Tui { drives: list("C D F"), at: 2, ..Default::default() };
+        for (new, at) in [("C D E F Z", 3), ("C F", 1), ("C", 0), ("", 0), ("C D", 0)] {
+            s.set_drives(list(new));
+            assert_eq!(s.at, at, "{new}");
+        }
+        assert!(picture(&mut s).contains("1/2"));
     }
 
     #[test]

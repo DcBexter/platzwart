@@ -158,7 +158,7 @@ pub struct Shot {
 pub struct App {
     pub set: Settings,
     pub drives: Vec<Drive>,
-    drives_rx: Option<mpsc::Receiver<Vec<Drive>>>,
+    drives_rx: mpsc::Receiver<Vec<Drive>>,
     pub admin: bool,
     pub tree: Option<Arc<Tree>>,
     pub way: Way,
@@ -208,6 +208,11 @@ fn background<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> T +
     rx
 }
 
+fn load_drives(ctx: &egui::Context, known: &[Drive]) -> mpsc::Receiver<Vec<Drive>> {
+    let ctx = ctx.clone();
+    scan::drives(known, move || ctx.request_repaint())
+}
+
 pub fn icon_image() -> egui::ColorImage {
     let png =
         image::load_from_memory(include_bytes!("../packaging/icon.png")).map(|i| i.to_rgba8()).unwrap_or_default();
@@ -227,7 +232,7 @@ impl App {
         let mut app = App {
             set,
             drives: Vec::new(),
-            drives_rx: Some(background(ctx, sys::drives)),
+            drives_rx: load_drives(ctx, &[]),
             admin: sys::is_admin(),
             tree: None,
             way: Way::Folders,
@@ -365,7 +370,7 @@ impl App {
 
     fn drive_of(&self, path: &str) -> Option<Drive> {
         let same = |d: &&Drive| d.path == path;
-        self.drives.iter().find(same).cloned().or_else(|| sys::drives().iter().find(same).cloned())
+        self.drives.iter().find(same).cloned().or_else(|| sys::near_drives().iter().find(same).cloned())
     }
 
     fn begin(&mut self, ctx: &egui::Context, path: String) {
@@ -481,7 +486,7 @@ impl App {
         self.types = order;
         (self.rows_stale, self.files.stale, self.tiles.stale) = (true, true, true);
         self.space = sys::space(&tree.path).or(self.space);
-        self.drives_rx = Some(background(ctx, sys::drives));
+        self.drives_rx = load_drives(ctx, &self.drives);
     }
 
     // ---- lists
@@ -711,8 +716,8 @@ impl App {
 
     /// Takes in what threads have finished.
     pub fn collect(&mut self, ctx: &egui::Context) {
-        if let Some(d) = self.drives_rx.as_ref().and_then(|r| r.try_recv().ok()) {
-            (self.drives, self.drives_rx) = (d, None);
+        if let Some(d) = self.drives_rx.try_iter().last() {
+            self.drives = d;
         }
         if let Some(r) = self.scan.as_ref().and_then(|s| s.rx.try_recv().ok())
             && let Some(s) = self.scan.take()
@@ -865,7 +870,7 @@ impl App {
             Act::Home => {
                 self.stop_scan();
                 self.forget();
-                self.drives_rx = Some(background(ctx, sys::drives));
+                self.drives_rx = load_drives(ctx, &self.drives);
             }
             Act::Admin => self.restart_as_admin(ctx),
             Act::Pick(id, m) => self.pick(id, m),

@@ -6,7 +6,6 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
@@ -91,6 +90,9 @@ pub fn space(path: &str) -> Option<(u64, u64)> {
     (ok != 0).then_some((total, free))
 }
 
+/// The kind of a network drive, as `GetDriveTypeW` calls it.
+const NETWORK: u32 = 4;
+
 /// What Windows says about the drive or share with this root, which ends with a backslash.
 fn drive(path: String, root: &str) -> Option<Drive> {
     let (total, free) = space(root)?;
@@ -103,25 +105,43 @@ fn drive(path: String, root: &str) -> Option<Drive> {
         GetDriveTypeW(root.as_ptr())
     };
     let text = |b: &[u16]| String::from_utf16_lossy(b.split(|&c| c == 0).next().unwrap_or_default());
-    // 4: a network drive
-    (total > 0).then(|| Drive { path, label: text(&label), system: text(&system), total, free, local: kind != 4 })
+    (total > 0).then(|| Drive { path, label: text(&label), system: text(&system), total, free, local: kind != NETWORK })
 }
 
-/// Can take seconds when a network drive does not answer.
-pub fn drives() -> Vec<Drive> {
+/// The letters in use, one bit for each, and of these either those on the network or the others.
+fn letters(network: bool) -> (u32, Vec<char>) {
     // SAFETY: takes nothing and returns one bit for each letter
     let bits = unsafe { GetLogicalDrives() };
-    let root = |i: u32| format!("{}:\\", (b'A' + i as u8) as char);
-    let mut all: Vec<(char, Drive)> = (0..26)
-        .filter(|i| bits >> i & 1 == 1)
-        .filter_map(|i| Some(((b'A' + i as u8) as char, drive(root(i), &root(i))?)))
-        .collect();
+    // SAFETY: the text ends with 0
+    let far = |c: &char| unsafe { GetDriveTypeW(wide(format!("{c}:\\")).as_ptr()) } == NETWORK;
+    let there = (0..26u8).filter(|i| bits >> i & 1 == 1).map(|i| (b'A' + i) as char);
+    (bits, there.filter(|c| far(c) == network).collect())
+}
+
+/// The drives at this computer.
+pub fn near_drives() -> Vec<Drive> {
+    letters(false).1.into_iter().map(|c| format!("{c}:\\")).filter_map(|root| drive(root.clone(), &root)).collect()
+}
+
+/// The drives on the network by their letters, each with the question about it, which can take long.
+pub fn far_drives() -> Vec<(String, impl FnOnce() -> Option<Drive> + Send + 'static)> {
+    let (bits, there) = letters(true);
+    let mut far: Vec<(char, String)> = there.into_iter().map(|c| (c, format!("{c}:\\"))).collect();
     // Windows keeps the letters of network drives for each logon, and administrator rights are a logon of their own
     if is_admin() {
-        all.extend(answering(saved_shares(bits)));
-        all.sort_by_key(|d| d.0);
+        far.extend(saved_shares(bits));
+        far.sort();
     }
-    all.into_iter().map(|d| d.1).collect()
+    let ask = |letter: char, path: String| {
+        let root = format!("{}\\", path.trim_end_matches('\\'));
+        let mut d = drive(path, &root)?;
+        if !is_drive(&d.path) {
+            // the letter is what people know, but only the path works here
+            d.label = format!("{letter}: {}", d.label).trim_end().into();
+        }
+        Some(d)
+    };
+    far.into_iter().map(|(letter, path)| (path.clone(), move || ask(letter, path))).collect()
 }
 
 /// The network drives this person has set up to come back at each logon, without the letters in `known`.
@@ -146,25 +166,6 @@ fn saved_shares(known: u32) -> Vec<(char, String)> {
         (r == 0 && path.starts_with(r"\\")).then(|| (letter, path.trim_end_matches('\\').to_string()))
     };
     (0..26).filter(|i| known >> i & 1 == 0).filter_map(one).collect()
-}
-
-/// Asks all shares at once. One that is switched off must not keep the other drives waiting.
-fn answering(shares: Vec<(char, String)>) -> Vec<(char, Drive)> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    for (letter, path) in shares {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            let root = format!("{path}\\");
-            if let Some(mut d) = drive(path, &root) {
-                // the letter is what people know, but only the path works here
-                d.label = format!("{letter}: {}", d.label).trim_end().into();
-                let _ = tx.send((letter, d));
-            }
-        });
-    }
-    drop(tx);
-    let end = Instant::now() + Duration::from_secs(4);
-    std::iter::from_fn(|| rx.recv_timeout(end.saturating_duration_since(Instant::now())).ok()).collect()
 }
 
 pub fn is_admin() -> bool {
@@ -233,9 +234,9 @@ mod tests {
 
     #[test]
     fn the_system_drive_is_there() {
-        let all = drives();
-        // deleting asks whether the path that was read is still what `tidy` makes of it
-        assert!(all.iter().all(|d| tidy(&d.path) == d.path));
+        let all = near_drives();
+        // what is read goes by the path that `tidy` makes, and by that a drive must still be found among these
+        assert!(all.iter().all(|d| d.local && tidy(&d.path) == d.path));
         let c = all.iter().find(|d| std::env::var("SystemDrive").is_ok_and(|s| d.path.starts_with(&s))).unwrap();
         assert!(c.local && c.total > c.free && !c.system.is_empty());
     }
