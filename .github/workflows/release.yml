@@ -83,7 +83,7 @@ jobs:
           cp target/release/platzwart.exe dist/Platzwart.exe
           cp target/release/platzwart-cli.exe dist/
           dist/platzwart-cli.exe -n 3 "$(cygpath -w "$PWD/src")" | grep -F view.rs
-          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" .github/installer.iss
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" packaging/windows.iss
       - name: Installieren, starten, entfernen (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
