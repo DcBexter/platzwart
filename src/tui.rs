@@ -10,7 +10,7 @@ use crate::{compared, is_set, part, percent, save_no_update_look, settings_file,
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::HashSet;
@@ -61,6 +61,7 @@ struct Tui {
     /// the first row on the screen, and how many fit
     top: usize,
     high: usize,
+    /// what happened, and perhaps on a second line the path it is about
     note: String,
     bad: bool,
     /// the search for files with the same content, and what it found
@@ -182,7 +183,7 @@ impl Tui {
         // the scan may have written about a file table it could not read
         self.stale = true;
         match (r, s.into, &mut self.tree) {
-            (Err(e), ..) => self.warn(format!("{}: {e}", s.path)),
+            (Err(e), ..) => self.warn(format!("{e}\n{}", s.path)),
             (Ok((new, _)), Some(id), Some(tree)) => {
                 Arc::make_mut(tree).replace(id, new);
                 self.new_tree();
@@ -229,7 +230,7 @@ impl Tui {
                 // only files can be deleted together, of folders there is just this one
                 again = Some(d.id);
             }
-            bad.push(format!("{}: {}", d.path.display(), d.error.unwrap_or_default()));
+            bad.push(format!("{}\n{}", d.error.unwrap_or_default(), d.path.display()));
         }
         tree.remove(&gone);
         self.scan = again.map(|id| scan::start(tree.path_of(id).display().to_string(), Some(id), || {}));
@@ -585,7 +586,7 @@ impl Tui {
             return f.render_widget(text.scroll((about.top, 0)), inner);
         }
         let [info, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
-        f.render_widget(self.info(info.width as usize), info);
+        f.render_widget(Paragraph::new(self.info(info.width as usize)).wrap(Wrap { trim: false }), info);
         self.high = body.height as usize;
         // the chosen row must be seen
         self.top = self.top.min(self.at).max((self.at + 1).saturating_sub(self.high.max(1)));
@@ -694,33 +695,34 @@ impl Tui {
         l
     }
 
-    /// The line above the list: a message, the search, or how full the drive is.
-    fn info(&self, width: usize) -> Line<'static> {
+    /// Above the list: a message, the search, or how full the drive is.
+    fn info(&self, width: usize) -> Text<'static> {
         if let Some(j) = &self.job {
-            return job_info(j);
+            return job_info(j).into();
         }
         if let Some(s) = &self.scan {
             return format!("{} {}", t("Wird neu eingelesen:", "Reading again:"), so_far(&s.p)).yellow().into();
         }
         if !self.note.is_empty() {
-            let note = harmless(&self.note);
-            return if self.bad { note.red().into() } else { note.green().into() };
+            let (what, path) = self.note.split_once('\n').unwrap_or((&self.note, ""));
+            let note = Text::from_iter([harmless(what), end_of(harmless(path), width)]);
+            return if self.bad { note.red() } else { note.green() };
         }
         if self.tree.is_none() {
             return t("Welches Laufwerk?", "Which drive?").bold().into();
         }
         if self.show == Show::Dups {
-            return self.info_dups(width);
+            return self.info_dups(width).into();
         }
         if self.show == Show::Files {
-            return self.info_files();
+            return self.info_files().into();
         }
-        let Some((total, free)) = self.space else { return Line::default() };
+        let Some((total, free)) = self.space else { return Text::default() };
         let used = part(total.saturating_sub(free), total);
         let text = format!("  {} {} {}", bytes(free), t("frei von", "free of"), bytes(total));
         let mut l = Line::from(bar_spans(used, width.saturating_sub(text.chars().count()).min(60), full_color(used)));
         l.push_span(text.dim());
-        l
+        l.into()
     }
 
     fn info_files(&self) -> Line<'static> {
@@ -945,7 +947,7 @@ fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str)
     let state = if looking {
         Line::from(format!("{} …", say("Looking for updates")).yellow())
     } else if !note.is_empty() {
-        harmless(note).into()
+        harmless(&note.replace('\n', "  ")).into()
     } else if let Some(v) = &news.found {
         Line::from(say("Version {} is here").replace("{}", v).yellow().bold())
     } else {
@@ -1256,6 +1258,32 @@ mod tests {
     #[test]
     fn long_paths_show_their_end() {
         assert_eq!((end_of("abc".into(), 3), end_of("abcd".into(), 3)), ("abc".into(), "…cd".into()));
+    }
+
+    #[test]
+    fn why_it_failed_is_seen_with_any_path() {
+        let deep = std::path::Path::new(&"ein Ordner mit langem Namen/".repeat(9)).join("Rechnung.pdf");
+        let why = "Hier geht es nicht in den Papierkorb. Endgültig löschen: Umschalt+Entf.";
+        let left = |id, whole| {
+            let (path, error) = (deep.clone(), Some(why.into()));
+            clean::Done { id, path, error, whole, denied: false, gone: false }
+        };
+        let mut s = Tui { tree: Some(Arc::new(crate::tree::tests::sample())), ..Default::default() };
+        let narrow = |s: &mut Tui| {
+            let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            term.draw(|f| s.draw(f)).unwrap();
+            term.backend().to_string()
+        };
+        // of a folder that is still whole there is nothing to read again
+        s.deleted(vec![left(1, true), left(1, true)], false);
+        let p = narrow(&mut s);
+        assert!(p.contains(why) && p.contains("Rechnung.pdf  (+1)") && s.scan.is_none(), "{p}");
+        s.deleted(vec![left(1, false)], false);
+        assert!(s.scan.take().is_some());
+        let job = scan::start(deep.to_str().unwrap().into(), None, || {});
+        s.scanned(job, (Err("Der Zugriff ist gesperrt.".into()), Duration::ZERO));
+        let p = narrow(&mut s);
+        assert!(p.contains("Der Zugriff ist gesperrt.") && p.contains("Rechnung.pdf"), "{p}");
     }
 
     #[test]
