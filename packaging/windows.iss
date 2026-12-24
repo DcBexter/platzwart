@@ -15,22 +15,24 @@ ChangesEnvironment=yes
 
 [Files]
 Source: "..\target\release\platzwart-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+; beide Namen starten {app}\platzwart-cli.exe, siehe src\launcher.rs
+Source: "..\target\release\platzwart-launcher.exe"; DestDir: "{app}\bin"; DestName: "platzwart.exe"; Flags: ignoreversion
+Source: "..\target\release\platzwart-launcher.exe"; DestDir: "{app}\bin"; DestName: "platzwart-cli.exe"; Flags: ignoreversion
 
 [UninstallDelete]
 Type: files; Name: "{app}\platzwart-cli.exe.alt"
 Type: files; Name: "{app}\platzwart-cli.exe.neu"
 
 [Code]
-// Damit platzwart-cli in jedem Terminal gefunden wird: Der Ordner kommt in den PATH der Person und beim Entfernen wieder heraus.
-procedure ChangePath(Add: Boolean);
+// Damit platzwart in jedem Terminal gefunden wird: Der Ordner bin kommt in den PATH der Person und beim Entfernen wieder heraus.
+procedure ChangePath(Dir: String; Add: Boolean);
 var
-  Path, Dir: String;
+  Path: String;
   At: Integer;
 begin
   // was sich nicht lesen laesst, darf auch nicht ueberschrieben werden
   if RegValueExists(HKCU, 'Environment', 'Path') and not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
     exit;
-  Dir := ExpandConstant('{app}');
   At := Pos(';' + Lowercase(Dir) + ';', ';' + Lowercase(Path) + ';');
   if Add = (At > 0) then
     exit;
@@ -48,12 +50,15 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
-    ChangePath(True);
+  if CurStep = ssPostInstall then begin
+    // bis 0.5.1 stand der Programmordner selbst darin, dort öffnet platzwart das Fenster
+    ChangePath(ExpandConstant('{app}'), False);
+    ChangePath(ExpandConstant('{app}\bin'), True);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
-    ChangePath(False);
+    ChangePath(ExpandConstant('{app}\bin'), False);
 end;

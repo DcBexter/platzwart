@@ -5,16 +5,27 @@ $ErrorActionPreference = 'Stop'
 $file = "$env:RUNNER_TEMP\path-ohne-platzwart.txt"
 # ohne aufgelöste Variablen, so wie es in der Registry steht
 $path = (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-$rest = @($path -split ';' | Where-Object { $_ -and $_ -ne $dir }) -join ';'
+$bin = "$dir\bin"
+$rest = @($path -split ';' | Where-Object { $_ -and $_ -ne $bin }) -join ';'
 if ($step -eq 'entfernt') {
   if ($path.TrimEnd(';') -ne "$(Get-Content $file -Raw)") { throw "PATH danach: $path" }
   exit
 }
-# auch nach dem Installieren über eine frühere Version nur einmal
-if (@($path -split ';' -eq $dir).Count -ne 1) { throw "PATH: $path" }
+# auch nach dem Installieren über eine frühere Version nur einmal, und ohne den Programmordner von damals
+if (@($path -split ';' -eq $bin).Count -ne 1 -or $path -split ';' -contains $dir) { throw "PATH: $path" }
 Set-Content $file $rest -NoNewline
-& "$dir\platzwart-cli.exe" --version
-if ($LASTEXITCODE) { throw "platzwart-cli: $LASTEXITCODE" }
+$want = & "$dir\platzwart-cli.exe" --version
+if ($LASTEXITCODE -or !$want) { throw "platzwart-cli: $LASTEXITCODE" }
+# beide Befehle aus dem PATH starten das Terminalprogramm und geben Argumente und Ergebnis weiter
+$before = $env:Path
+$env:Path = "$path;$before"
+foreach ($name in 'platzwart', 'platzwart-cli') {
+  & $name --gibt-es-nicht 2>$null
+  if ($LASTEXITCODE -ne 2) { throw "$name mit falscher Option: $LASTEXITCODE" }
+  $got = & $name --version
+  if ($LASTEXITCODE -or $got -ne $want) { throw "${name}: $LASTEXITCODE $got" }
+}
+$env:Path = $before
 # Bibliotheken neben dem Programm darf es nicht laden: es läuft oft mit Administratorrechten
 $foreign = 'dxgi', 'glu32', 'umpdc' | ForEach-Object { Copy-Item "$env:SystemRoot\System32\$_.dll" $dir -PassThru }
 $app = Start-Process "$dir\Platzwart.exe" -PassThru
