@@ -71,6 +71,19 @@ fn become_terminal_program() {
     }
 }
 
+/// Gives the title bar the colours of the program before the window shows: set later, Windows may keep it half dark.
+fn title_bar(cc: &eframe::CreationContext<'_>) {
+    use winit::window::Theme;
+    let theme = match cc.egui_ctx.options(|o| o.theme_preference) {
+        egui::ThemePreference::Dark => Some(Theme::Dark),
+        egui::ThemePreference::Light => Some(Theme::Light),
+        egui::ThemePreference::System => None,
+    };
+    if let Some(window) = cc.winit_window() {
+        window.set_theme(theme);
+    }
+}
+
 fn main() -> eframe::Result {
     #[cfg(windows)]
     sys::only_system_libraries();
@@ -109,7 +122,9 @@ fn main() -> eframe::Result {
     let show = after("--show");
     let mut app: Option<eframe::AppCreator> = Some(Box::new(move |cc| {
         rust_bausteine::look::set_up(&cc.egui_ctx, rust_bausteine::look::Density::Normal);
-        Ok(Box::new(app::App::new(&cc.egui_ctx, path, shot, show)))
+        let app = app::App::new(&cc.egui_ctx, path, shot, show);
+        title_bar(cc);
+        Ok(Box::new(app))
     }));
     let mut open = |renderer| {
         let options =

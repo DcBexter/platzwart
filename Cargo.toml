@@ -32,6 +32,8 @@ rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 trash = "5.4.2"
+# eframe without its defaults leaves out those of winit too: the title bar under GNOME on Wayland
+winit = "0.30"
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu_no_default_features"] }
@@ -54,10 +56,6 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(not(windows))'.dependencies]
 libc = "0.2"
-
-# eframe without its defaults leaves out those of winit too: the title bar under GNOME on Wayland
-[target.'cfg(target_os = "linux")'.dependencies]
-winit = "0.30"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.34"
