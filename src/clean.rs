@@ -64,8 +64,8 @@ fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
             ));
         }
     }
-    let needed = |p: &Path| needed_by_windows(p, |k| std::env::var_os(k).map(PathBuf::from));
-    needed(path).then(|| {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    needed_by_windows(path, tree.node(id).is_dir(), var).then(|| {
         t(
             "Windows oder installierte Programme brauchen diesen Ordner.",
             "Windows or installed programs need this folder.",
@@ -104,7 +104,7 @@ fn needed_by_linux(path: &Path, is_dir: bool, home: Option<PathBuf>) -> bool {
 
 /// `var` gives the folders of the system by the names of their environment variables.
 #[cfg(windows)]
-fn needed_by_windows(path: &Path, var: impl Fn(&str) -> Option<PathBuf>) -> bool {
+fn needed_by_windows(path: &Path, is_dir: bool, var: impl Fn(&str) -> Option<PathBuf>) -> bool {
     let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
     let path = low(path);
     let windows = var("SystemRoot").map(|p| low(&p));
@@ -130,9 +130,26 @@ fn needed_by_windows(path: &Path, var: impl Fn(&str) -> Option<PathBuf>) -> bool
         return true;
     }
     // these themselves and everything above them, but not what is in them
-    let own =
-        ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
-    own.iter().filter_map(|k| var(k)).any(|p| low(&p).starts_with(&path))
+    let own = [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "PUBLIC",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ];
+    // when another account confirmed the question of Windows, USERPROFILE is that of the administrator, so every folder
+    // beside it or beside the public one counts as one
+    let of_others = ["USERPROFILE", "PUBLIC"].iter().filter(|_| is_dir).filter_map(|k| {
+        // one that lies right on a drive says nothing about the folders beside it
+        let all = low(var(k)?.parent().filter(|all| all.parent().is_some())?);
+        let name = path.strip_prefix(&all).ok()?.components().next()?;
+        Some(all.join(name).join("appdata"))
+    });
+    let of_others = of_others.flat_map(|data| ["local", "roaming"].map(|d| data.join(d)));
+    own.iter().filter_map(|k| var(k)).map(|p| low(&p)).chain(of_others).any(|p| p.starts_with(&path))
 }
 
 pub struct Done {
@@ -344,6 +361,25 @@ pub mod tests {
                 _ => return None,
             }))
         };
+        // another account confirmed the question for administrator rights
+        let of_admin = |k: &str| match k {
+            "USERPROFILE" => Some(r"E:\Konten\Admin".into()),
+            "PUBLIC" => Some(r"D:\Public".into()),
+            _ => var(k),
+        };
+        let needed = |p: &str, is_dir| needed_by_windows(Path::new(p), is_dir, of_admin);
+        for p in ["", r"\ich", r"\ICH\AppData", r"\ich\AppData\Local", r"\ich\AppData\Roaming"] {
+            assert!(needed(&format!(r"E:\Konten{p}"), true), "{p}");
+        }
+        for p in [r"E:\Konten\ich\Downloads", r"E:\Konten\ich\AppData\Local\Temp", r"E:\Spiele", r"D:\Spiele"] {
+            assert!(!needed(p, true), "{p}");
+        }
+        assert!(!needed(r"E:\Konten\sicherung.zip", false));
+        // the own folder lies on another drive than those of the others
+        let apart = |k: &str| if k == "PUBLIC" { Some(r"D:\Leute\Public".into()) } else { var(k) };
+        for (p, stays) in [("", true), (r"\Public", true), (r"\anna", true), (r"\anna\Bilder", false)] {
+            assert_eq!(needed_by_windows(Path::new(&format!(r"D:\Leute{p}")), true, apart), stays, "{p}");
+        }
         for p in [
             r"C:\Windows",
             r"c:\windows\System32\drivers",
@@ -355,7 +391,7 @@ pub mod tests {
             r"C:\Program Files",
             r"C:\",
         ] {
-            assert!(needed_by_windows(Path::new(p), var), "{p}");
+            assert!(needed_by_windows(Path::new(p), true, var), "{p}");
         }
         for p in [
             r"C:\Windows\Temp\x",
@@ -364,7 +400,7 @@ pub mod tests {
             r"C:\Program Files\Spiel",
             r"D:\Windows",
         ] {
-            assert!(!needed_by_windows(Path::new(p), var), "{p}");
+            assert!(!needed_by_windows(Path::new(p), true, var), "{p}");
         }
     }
 
