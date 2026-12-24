@@ -92,8 +92,6 @@ fn main() -> eframe::Result {
         app::NAME,
         options,
         Box::new(move |cc| {
-            // only now it is certain that the graphics work; until then the version before is still needed
-            update::clean_up();
             look::set_up(&cc.egui_ctx);
             Ok(Box::new(app::App::new(&cc.egui_ctx, path, shot, show)))
         }),

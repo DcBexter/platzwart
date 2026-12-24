@@ -7,6 +7,7 @@ use crate::tree::{DIR, GONE, NONE, Tree};
 use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
 use eframe::egui::{self, Color32, Key, Modifiers};
+use egui_app_update::Event;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
@@ -33,9 +34,10 @@ pub struct Settings {
     /// ask Windows for administrator rights before reading a whole NTFS drive
     pub ask_admin: bool,
     pub ask_bin: bool,
+    /// the same as `update.off`, for the terminal and for versions before 0.4.0
     pub no_update_look: bool,
-    pub update_last: i64,
-    pub update_found: String,
+    #[serde(flatten)]
+    pub update: egui_app_update::Settings,
     pub dup_least: u64,
 }
 
@@ -51,8 +53,7 @@ impl Default for Settings {
             ask_admin: true,
             ask_bin: true,
             no_update_look: false,
-            update_last: 0,
-            update_found: String::new(),
+            update: Default::default(),
             dup_least: 1 << 20,
         }
     }
@@ -101,50 +102,14 @@ pub enum Act {
     MarkSpare,
     LookForUpdate,
     Versions,
-    Install(String),
-    Dialog(Dialog),
+    NewVersion,
+    About,
     Exit,
 }
 
 pub enum Dialog {
     Delete { list: Vec<u32>, stays: Vec<(String, &'static str)>, for_good: bool },
     Text { title: String, lines: Vec<String>, bad: bool },
-    About,
-    Update(String, News),
-    Versions(Vec<update::Release>),
-    Installing,
-}
-
-/// What the versions after this one brought.
-pub enum News {
-    Unasked,
-    Loading(mpsc::Receiver<Result<Vec<update::Release>, String>>),
-    There(Vec<update::Release>),
-    None(String),
-}
-
-impl From<Result<Vec<update::Release>, String>> for News {
-    fn from(answer: Result<Vec<update::Release>, String>) -> News {
-        let all = match answer {
-            Ok(all) => all,
-            Err(e) => return News::None(e),
-        };
-        let all: Vec<_> =
-            all.into_iter().filter(|r| update::newer(&r.version, update::VERSION) && !r.notes.is_empty()).collect();
-        if all.is_empty() {
-            return News::None(
-                t("Zu dieser Version gibt es keine Beschreibung.", "This version has no description.").into(),
-            );
-        }
-        News::There(all)
-    }
-}
-
-enum Net {
-    Looked { asked: bool, found: Result<Option<String>, String> },
-    Versions(Result<Vec<update::Release>, String>),
-    Installed(Result<PathBuf, String>),
-    Started(Result<(), String>),
 }
 
 type Scanned = (Result<(Tree, Way), String>, Duration);
@@ -232,8 +197,7 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// a dialog that has just appeared takes the keyboard
     pub fresh_dialog: bool,
-    net: Option<mpsc::Receiver<Net>>,
-    pub net_busy: bool,
+    pub update: egui_app_update::Updater,
     pub note: String,
     export: Option<mpsc::Receiver<Result<PathBuf, String>>>,
     pub acts: Vec<Act>,
@@ -296,8 +260,7 @@ impl App {
             job: None,
             dialog: None,
             fresh_dialog: false,
-            net: None,
-            net_busy: false,
+            update: egui_app_update::Updater::new(update::PROGRAM),
             note: String::new(),
             export: None,
             acts: Vec::new(),
@@ -311,28 +274,18 @@ impl App {
             widths: Default::default(),
         };
         app.apply(ctx);
-        if !update::newer(&app.set.update_found, update::VERSION) {
-            app.set.update_found.clear();
-        }
-        if !app.set.no_update_look && update::due(app.set.update_last, chrono::Utc::now().timestamp()) {
-            app.look_for_update(ctx, false);
-        }
+        app.set.update.off = app.set.no_update_look;
+        app.update.start(ctx, &app.set.update);
         if let Some(p) = path {
             app.begin(ctx, p);
         }
         match show.as_deref() {
-            Some("about") => app.dialog(Dialog::About),
+            Some("about") => app.update.open_about(),
             Some("update") => {
-                let r = |v: &str, notes: &str| update::Release {
-                    version: v.into(),
-                    date: String::new(),
-                    notes: notes.into(),
-                };
-                app.dialog(Dialog::Update(
-                    "9.9.9".into(),
-                    News::There(vec![r("9.9.9", "- **Suche:** findet jetzt auch Ordner\n- Behebt kleine Fehler")]),
-                ));
-                app.set.update_found = "9.9.9".into();
+                app.set.update.found = "9.9.9".into();
+                app.set.update.notes =
+                    "## Neu in 9.9.9\n- **Suche:** findet jetzt auch Ordner\n- Behebt kleine Fehler".into();
+                app.update.open_newer();
             }
             Some("files") => app.tab = Tab::Files,
             Some("dups") => app.tab = Tab::Dups,
@@ -705,62 +658,25 @@ impl App {
 
     // ---- updates
 
-    fn on_net(&mut self, ctx: &egui::Context, work: impl FnOnce() -> Net + Send + 'static) {
-        if !self.net_busy {
-            self.net = Some(background(ctx, work));
-            self.net_busy = true;
-        }
-    }
-
-    fn look_for_update(&mut self, ctx: &egui::Context, asked: bool) {
-        self.on_net(ctx, move || Net::Looked { asked, found: update::look() });
-    }
-
-    fn net_answer(&mut self, ctx: &egui::Context) {
-        let Some(m) = self.net.as_ref().and_then(|n| n.try_recv().ok()) else { return };
-        (self.net, self.net_busy) = (None, false);
-        match m {
-            Net::Looked { asked, found: Ok(v) } => {
-                self.set.update_last = chrono::Utc::now().timestamp();
-                self.set.update_found = v.clone().unwrap_or_default();
+    /// The windows for updates and about the program, in front of everything else.
+    pub fn update_window(&mut self, ctx: &egui::Context) {
+        match self.update.show(ctx, self.icon.id(), &mut self.set.update) {
+            Some(Event::Save) => {
+                self.set.no_update_look = self.set.update.off;
                 self.save();
-                match v {
-                    _ if !asked => {}
-                    Some(v) => self.dialog(Dialog::Update(v, News::Unasked)),
-                    None => self.tell(
-                        t("Alles aktuell", "Up to date"),
-                        format!("Version {} {}", update::VERSION, t("ist die neueste.", "is the newest one.")),
-                        false,
-                    ),
-                }
             }
-            // without the internet the start must not begin with an error
-            Net::Looked { asked: false, .. } => {}
-            Net::Looked { found: Err(e), .. } => {
-                self.tell(t("Die Suche nach Updates hat nicht geklappt", "Looking for updates did not work"), e, true)
+            Some(Event::Install(_)) if self.busy() => {
+                let text = t(
+                    "Im Hintergrund wird noch gearbeitet. Bitte danach noch einmal versuchen.",
+                    "Work is still going on in the background. Please try again after it.",
+                );
+                self.tell("Update", text, false);
             }
-            Net::Versions(Ok(v)) if v.is_empty() => self.tell(
-                t("Andere Version installieren", "Install another version"),
-                t("Es ist noch keine Version veröffentlicht.", "No version has been published yet."),
-                false,
-            ),
-            Net::Versions(Ok(v)) => self.dialog(Dialog::Versions(v)),
-            Net::Versions(Err(e)) => {
-                self.tell(t("Die Versionen ließen sich nicht laden", "The versions could not be loaded"), e, true)
-            }
-            Net::Installed(Err(e)) => {
-                self.tell(t("Die Installation hat nicht geklappt", "The installation did not work"), e, true)
-            }
-            Net::Installed(Ok(exe)) => {
+            Some(Event::Install(version)) => {
                 self.save();
-                self.on_net(ctx, move || Net::Started(update::start(&exe)));
+                self.update.install(ctx, version);
             }
-            Net::Started(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Net::Started(Err(e)) => self.tell(
-                t("Die neue Version ließ sich nicht starten", "The new version could not be started"),
-                e,
-                true,
-            ),
+            None => {}
         }
     }
 
@@ -793,29 +709,13 @@ impl App {
                 Err(e) => self.tell(t("Die Datei ließ sich nicht speichern", "The file could not be saved"), e, true),
             }
         }
-        self.net_answer(ctx);
-        self.load_news(ctx);
         if self.busy() || self.dups.is_some() {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
     }
 
-    /// Fetches what is new as soon as the window about an update is open.
-    fn load_news(&mut self, ctx: &egui::Context) {
-        let Some(Dialog::Update(_, news)) = self.dialog.as_mut().filter(|_| self.shot.is_none()) else { return };
-        match news {
-            News::Unasked => *news = News::Loading(background(ctx, update::versions)),
-            News::Loading(rx) => {
-                if let Ok(answer) = rx.try_recv() {
-                    *news = News::from(answer);
-                }
-            }
-            News::There(_) | News::None(_) => {}
-        }
-    }
-
     pub fn keys(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() || self.tree.is_none() || self.scan.is_some() {
+        if self.dialog.is_some() || self.update.is_open() || self.tree.is_none() || self.scan.is_some() {
             return;
         }
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
@@ -980,10 +880,10 @@ impl App {
                 }
             }
             Act::MarkSpare => self.mark_spare(),
-            Act::LookForUpdate => self.look_for_update(ctx, true),
-            Act::Versions => self.on_net(ctx, || Net::Versions(update::versions())),
-            Act::Install(v) => self.install(ctx, v),
-            Act::Dialog(d) => self.dialog(d),
+            Act::LookForUpdate => self.update.look(ctx),
+            Act::Versions => self.update.list_versions(ctx),
+            Act::NewVersion => self.update.open_newer(),
+            Act::About => self.update.open_about(),
             Act::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -1030,18 +930,6 @@ impl App {
         self.dups = Some(dups::start(tree.clone(), self.set.dup_least, move || ctx.request_repaint()));
         self.groups = None;
         self.save();
-    }
-
-    fn install(&mut self, ctx: &egui::Context, version: String) {
-        if self.busy() || self.net_busy {
-            let text = t(
-                "Im Hintergrund wird noch gearbeitet. Bitte danach noch einmal versuchen.",
-                "Work is still going on in the background. Please try again after it.",
-            );
-            return self.tell("Update", text, false);
-        }
-        self.on_net(ctx, move || Net::Installed(update::install(&version)));
-        self.dialog(Dialog::Installing);
     }
 
     /// Of each group all but the newest file.

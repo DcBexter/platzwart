@@ -1,6 +1,11 @@
-## Neu in 0.3.1
+## Neu in 0.4.0
 
-- **Sauber entfernen in Fedora und openSUSE:** Nach dem Entfernen des Pakets bleibt kein leerer Ordner mehr zurück.
-- **Update in Fedora:** Klappt es von 0.2.1 oder älter nicht, das Paket einmal mit `sudo dnf install ./Platzwart-Linux-x86_64.rpm` installieren. Ab 0.3.0 geht es wieder im Programm.
+- **Update abbrechen:** Beim Laden einer Version steht jetzt, wie weit es ist, und es lässt sich abbrechen.
+- **Sicherer beim Update:** Startet eine neue Version nicht, kommen auch unter Linux immer beide Programme in der vorigen Version zurück.
+- Die Fenster für Updates und **Hilfe → Über** sehen jetzt in allen Programmen von DcBexter gleich aus.
 
-In Windows, Ubuntu und Debian ändert sich gegenüber 0.3.0 nichts.
+## New in 0.4.0
+
+- **Cancel an update:** While a version is loading, the window shows how far it is, and it can be cancelled.
+- **Safer updates:** If a new version does not start, both programs now always come back in the version before, on Linux too.
+- The windows for updates and **Help → About** now look the same in all programs by DcBexter.

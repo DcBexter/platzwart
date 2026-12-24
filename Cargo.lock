@@ -1104,6 +1104,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-app-update"
+version = "0.1.0"
+source = "git+https://github.com/DcBexter/egui-app-update?tag=v0.1.0#86bb41b2d6009b1ec12f96898b47ba6ef7ca7d94"
+dependencies = [
+ "egui",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "egui-wgpu"
 version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2994,11 +3007,12 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platzwart"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "chrono",
  "eframe",
+ "egui-app-update",
  "image",
  "libc",
  "ratatui",
@@ -3006,9 +3020,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
- "sha2",
  "trash",
- "ureq",
  "windows-sys 0.61.2",
  "winresource",
 ]

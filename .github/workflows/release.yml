@@ -142,7 +142,7 @@ jobs:
           try ubuntu:22.04 "$apt" 'apt-get remove -qy platzwart'
           try debian:12 "$apt" 'apt-get remove -qy platzwart'
           try fedora:latest 'dnf install -qy xorg-x11-server-Xvfb /p/*.rpm' '
-            rpm -U --oldpackage --replacepkgs --nosignature /p/*.rpm # wie src/update.rs
+            rpm -U --oldpackage --replacepkgs --nosignature /p/*.rpm # wie egui-app-update
             dnf remove -qy platzwart
             test ! -e /usr/share/doc/platzwart'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

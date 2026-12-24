@@ -1,13 +1,13 @@
 //! How the main window looks: menu, tool bar, the lists and the map of tiles.
 
-use crate::app::{Act, App, Dialog, MOST_ROWS, NAME, News, Settings, Sort, Tab};
+use crate::app::{Act, App, MOST_ROWS, NAME, Settings, Sort, Tab};
 use crate::look::{Pal, bold, bytes, count, date, decimal, files, icon, icons, pal, t, title};
 use crate::scan::Drive;
 use crate::scan::Way;
 use crate::sys;
 use crate::tree::{DENIED, HIDDEN, JUNCTION, LINK, NONE, Tree};
 use crate::treemap::FREE;
-use crate::update;
+use crate::update::PROGRAM;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
@@ -43,6 +43,7 @@ impl App {
         self.make_files(&ctx);
         self.window(ui);
         crate::dialogs::show(self, &ctx);
+        self.update_window(&ctx);
         self.act(&ctx);
         self.picture(&ctx);
     }
@@ -102,20 +103,15 @@ impl App {
             });
             let changed = ui.menu_button(t("Ansicht", "View"), |ui| view_menu(ui, &mut self.set)).inner == Some(true);
             ui.menu_button(t("Hilfe", "Help"), |ui| {
-                item(ui, acts, !self.net_busy, t("Nach Updates suchen", "Look for updates"), "", || Act::LookForUpdate);
-                item(
-                    ui,
-                    acts,
-                    !self.net_busy,
-                    t("Andere Version installieren …", "Install another version …"),
-                    "",
-                    || Act::Versions,
-                );
+                item(ui, acts, true, t("Nach Updates suchen", "Look for updates"), "", || Act::LookForUpdate);
+                item(ui, acts, true, t("Andere Version installieren …", "Install another version …"), "", || {
+                    Act::Versions
+                });
                 if ui.button(t("Was ist neu?", "What is new?")).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{}/releases", update::REPO)));
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{}/releases", PROGRAM.repo)));
                 }
                 ui.separator();
-                item(ui, acts, true, &format!("{} {NAME}", t("Über", "About")), "", || Act::Dialog(Dialog::About));
+                item(ui, acts, true, &format!("{} {NAME}", t("Über", "About")), "", || Act::About);
             });
             if changed {
                 self.apply(ui.ctx());
@@ -146,10 +142,10 @@ impl App {
 
     fn menu_right(&mut self, ui: &mut Ui) {
         let p = pal(ui);
-        if !self.set.update_found.is_empty() {
-            let text = RichText::new(format!("Update {}", self.set.update_found)).color(p.on_accent);
+        if let Some(version) = self.update.newer(&self.set.update) {
+            let text = RichText::new(format!("Update {version}")).color(p.on_accent);
             if ui.add(egui::Button::new(text).fill(p.accent).min_size(vec2(104.0, 24.0))).clicked() {
-                self.acts.push(Act::Dialog(Dialog::Update(self.set.update_found.clone(), News::Unasked)));
+                self.acts.push(Act::NewVersion);
             }
         }
         if self.admin {
