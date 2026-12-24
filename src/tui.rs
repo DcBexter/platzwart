@@ -697,13 +697,7 @@ impl Tui {
     /// The line above the list: a message, the search, or how full the drive is.
     fn info(&self, width: usize) -> Line<'static> {
         if let Some(j) = &self.job {
-            let what = if j.for_good {
-                t("Wird gelöscht …", "Being deleted …")
-            } else {
-                t("Kommt in den Papierkorb …", "Goes into the recycle bin …")
-            };
-            let how_far = format!("  {}/{}  Esc {}", j.at.load(Relaxed), j.count, t("bricht ab", "stops"));
-            return Line::from(vec![what.yellow(), if j.count > 1 { how_far.dim() } else { "".into() }]);
+            return job_info(j);
         }
         if let Some(s) = &self.scan {
             return format!("{} {}", t("Wird neu eingelesen:", "Reading again:"), so_far(&s.p)).yellow().into();
@@ -719,14 +713,7 @@ impl Tui {
             return self.info_dups(width);
         }
         if self.show == Show::Files {
-            let what = if self.query.is_empty() && !self.typing {
-                t("Größte Dateien", "Largest files").bold()
-            } else {
-                format!("/{}", self.query).bold()
-            };
-            let cursor = if self.typing { "▏" } else { "" };
-            let found = format!("   {} · {}", files(self.found.0 as u64), bytes(self.found.1));
-            return Line::from(vec![what, cursor.cyan(), found.dim()]);
+            return self.info_files();
         }
         let Some((total, free)) = self.space else { return Line::default() };
         let used = part(total.saturating_sub(free), total);
@@ -734,6 +721,17 @@ impl Tui {
         let mut l = Line::from(bar_spans(used, width.saturating_sub(text.chars().count()).min(60), full_color(used)));
         l.push_span(text.dim());
         l
+    }
+
+    fn info_files(&self) -> Line<'static> {
+        let what = if self.query.is_empty() && !self.typing {
+            t("Größte Dateien", "Largest files").bold()
+        } else {
+            format!("/{}", self.query).bold()
+        };
+        let cursor = if self.typing { "▏" } else { "" };
+        let found = format!("   {} · {}", files(self.found.0 as u64), bytes(self.found.1));
+        Line::from(vec![what, cursor.cyan(), found.dim()])
     }
 
     fn info_dups(&self, width: usize) -> Line<'static> {
@@ -814,22 +812,11 @@ impl Tui {
         let rows = shown.map(|i| {
             let id = self.rows[i];
             let n = tree.node(id);
-            let (name, share) = (entry_name(tree, id), part(n.alloc, whole));
-            let name = if n.is(DENIED) {
-                name.yellow()
-            } else if n.is_dir() {
-                name.blue().bold()
-            } else {
-                name.into()
-            };
-            let mut name = Line::from(name);
-            if by_file {
-                name.push_span(format!("  {}", folder_of(tree, id)).dim());
-            }
+            let share = part(n.alloc, whole);
             let below = if n.is_dir() { files(n.files as u64) } else { String::new() };
             Row::new([
                 mark(i == self.at),
-                Cell::from(name),
+                Cell::from(entry_line(tree, id, by_file)),
                 right(below).dim(),
                 right(bytes(n.alloc)),
                 Line::from(bar_spans(share, bar_width, Color::Cyan)).into(),
@@ -875,6 +862,35 @@ impl Tui {
         ];
         f.render_widget(Table::new(rows, widths), area);
     }
+}
+
+/// The line while files go to the recycle bin or are deleted for good.
+fn job_info(j: &clean::Job) -> Line<'static> {
+    let what = if j.for_good {
+        t("Wird gelöscht …", "Being deleted …")
+    } else {
+        t("Kommt in den Papierkorb …", "Goes into the recycle bin …")
+    };
+    let how_far = format!("  {}/{}  Esc {}", j.at.load(Relaxed), j.count, t("bricht ab", "stops"));
+    Line::from(vec![what.yellow(), if j.count > 1 { how_far.dim() } else { "".into() }])
+}
+
+/// The name of an entry: yellow when denied, blue for a folder, and in the files list the folder it lies in.
+fn entry_line(tree: &Tree, id: u32, by_file: bool) -> Line<'static> {
+    let n = tree.node(id);
+    let name = entry_name(tree, id);
+    let name = if n.is(DENIED) {
+        name.yellow()
+    } else if n.is_dir() {
+        name.blue().bold()
+    } else {
+        name.into()
+    };
+    let mut name = Line::from(name);
+    if by_file {
+        name.push_span(format!("  {}", folder_of(tree, id)).dim());
+    }
+    name
 }
 
 fn mark(on: bool) -> Cell<'static> {

@@ -460,9 +460,7 @@ impl App {
             let x = cells[0].left() + 4.0 + deep as f32 * 16.0;
             let weak = weak(ui, sel.contains(&id));
             if kids {
-                let sign = if open.contains(&id) { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-                let at = pos2(x + ARROW / 2.0, cells[0].center().y);
-                ui.painter().with_clip_rect(cells[0]).text(at, Align2::CENTER_CENTER, sign, icons(9.0), weak);
+                paint_caret(ui, cells[0], x, open.contains(&id), weak);
             }
             folder_row(ui, tree, id, cells, x + ARROW, weak, colors);
             let on_arrow = kids && r.interact_pointer_pos().is_some_and(|m| (x..x + ARROW).contains(&m.x));
@@ -1057,6 +1055,13 @@ fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Colo
     }
     let color = if n.is(HIDDEN) { weak } else { ui.visuals().text_color() };
     text(ui, end, at.x + 20.0, &tree.name(id), color);
+}
+
+/// The arrow of a folder with contents, pointing down while it is open.
+fn paint_caret(ui: &Ui, cell: Rect, x: f32, open: bool, weak: Color32) {
+    let sign = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+    let at = pos2(x + ARROW / 2.0, cell.center().y);
+    ui.painter().with_clip_rect(cell).text(at, Align2::CENTER_CENTER, sign, icons(9.0), weak);
 }
 
 /// What stands in a row of the tree behind its arrow, which ends at `x`.
