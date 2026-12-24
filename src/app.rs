@@ -592,7 +592,10 @@ impl App {
     /// The chosen entries without those that lie in another chosen one.
     pub fn chosen(&self) -> Vec<u32> {
         let Some(tree) = &self.tree else { return Vec::new() };
-        self.sel.iter().copied().filter(|&i| !tree.up(i).skip(1).any(|a| self.sel.contains(&a))).collect()
+        // asked for in each frame, and mostly there are only files, however many
+        let dirs: BTreeSet<u32> = self.sel.iter().copied().filter(|&i| tree.node(i).is_dir()).collect();
+        let inside = |i| !dirs.is_empty() && tree.up(i).skip(1).any(|a| dirs.contains(&a));
+        self.sel.iter().copied().filter(|&i| !inside(i)).collect()
     }
 
     fn cur_path(&self) -> Option<PathBuf> {
@@ -1168,6 +1171,9 @@ mod tests {
         frame(&mut app, key(Key::Escape, Modifiers::NONE));
         frame(&mut app, vec![egui::Event::PointerGone]);
         let weg = app.tree.as_ref().unwrap().kids(0)[0];
+        // what lies in a chosen folder goes with it and does not count twice
+        app.sel = app.rows.iter().map(|r| r.0).filter(|&i| i != 0).collect();
+        assert!(app.sel.len() == 5 && app.chosen().len() == 3 && app.chosen().contains(&weg));
         app.acts.push(Act::Pick(weg, Modifiers::NONE));
         frame(&mut app, vec![]);
         frame(&mut app, key(Key::Delete, Modifiers::SHIFT));

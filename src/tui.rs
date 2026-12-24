@@ -898,7 +898,8 @@ fn bar_spans(part: f64, width: usize, color: Color) -> Vec<Span<'static>> {
 fn progress(f: &mut Frame, area: Rect, s: &scan::Job) {
     // only the file table knows how much is still to come; otherwise what is used says it
     let table = s.p.done.load(Relaxed) as f64 / 1000.0;
-    let used = sys::space(&s.path).filter(|_| scan::is_drive(&s.path)).map_or(0, |(total, free)| total - free);
+    let drive = table == 0.0 && scan::is_drive(&s.path);
+    let used = drive.then(|| sys::space(&s.path)).flatten().map_or(0, |(total, free)| total - free);
     let done = if table > 0.0 || used == 0 { table } else { part(s.p.bytes.load(Relaxed), used) };
     let mut lines = vec![
         Line::from(harmless(&s.path).bold()),
