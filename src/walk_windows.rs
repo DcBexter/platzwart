@@ -24,15 +24,15 @@ use windows_sys::Win32::Security::{
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceW, GetDriveTypeW,
-    GetVolumeInformationW, SYNCHRONIZE,
+    BusTypeNvme, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceW,
+    GetDriveTypeW, GetVolumeInformationW, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, IO_STATUS_BLOCK, OVERLAPPED};
 use windows_sys::Win32::System::Ioctl::{
-    DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
-    StorageDeviceSeekPenaltyProperty,
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
+    STORAGE_PROPERTY_QUERY, StorageDeviceProperty, StorageDeviceSeekPenaltyProperty,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -66,9 +66,26 @@ pub fn spins(volume: &File) -> bool {
     ioctl(volume, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut d).is_ok() && d.IncursSeekPenalty
 }
 
+/// The drive a path lies on, open only for questions about it, which takes no rights.
+fn drive_of(path: &str) -> Option<File> {
+    OpenOptions::new().access_mode(0).open(format!(r"\\.\{}", path.get(..2)?)).ok()
+}
+
 /// The same for the drive a path lies on.
 pub fn spinning(path: &str) -> bool {
-    path.get(..2).is_some_and(|d| OpenOptions::new().access_mode(0).open(format!(r"\\.\{d}")).is_ok_and(|v| spins(&v)))
+    drive_of(path).is_some_and(|v| spins(&v))
+}
+
+/// Whether the drive a path lies on is an NVMe SSD, which reads several GB per second.
+pub fn nvme(path: &str) -> bool {
+    let q = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceProperty,
+        QueryType: PropertyStandardQuery,
+        ..Default::default()
+    };
+    let mut d = STORAGE_DEVICE_DESCRIPTOR::default();
+    drive_of(path).is_some_and(|v| ioctl(&v, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut d).is_ok())
+        && d.BusType == BusTypeNvme
 }
 
 /// `f` may be opened for overlapped reading, but nothing else may be going on with it.

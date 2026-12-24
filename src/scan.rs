@@ -1,4 +1,4 @@
-//! Reads a drive or folder. Folder by folder (`walk`), only whole NTFS drives with a moving head come from their file table (`mft`).
+//! Reads a drive or folder. Folder by folder (`walk`), only whole NTFS drives with NVMe or a moving head come from their file table (`mft`).
 
 pub use crate::sys::is_drive;
 use crate::tree::Tree;
@@ -52,21 +52,23 @@ pub enum Way {
 /// |---------------------|--------------------|------------|---------------------|----------------|
 /// | SATA, table 1.6 GB  | 620,000, 44,000    | 2.8 to 3.7 | 0.9                 | 0.2            |
 /// | SATA, table 20 GB   | 3.2 million, 0.5 m | 17 to 20   | 7                   | 5              |
-/// | NVMe, table 3.9 GB  | 2.2 million, 0.7 m | 4.3 to 5.6 | 7                   | 5 to 6.5       |
+/// | NVMe, table 3.9 GB  | 2.2 million, 0.7 m | 2.6 to 5.6 | 7                   | 5 to 6.5       |
+///
+/// NVMe reads the long table fast enough, SATA does not. SSDs on USB count as SATA.
 ///
 /// The first time was measured only once on a quiet computer, with the memory of Windows emptied before; earlier runs
 /// took 2.2 and 17 seconds on the SATA drives. How full the table is does not decide it: that of the first drive has
 /// hardly any gaps where it is read. Both ways find the same, up to 0.1 % of the space.
 // ponytail: not measured with a moving head, but there one long read should beat jumping from folder to folder
 #[cfg(windows)]
-fn by_table(admin: bool, drive: bool, spins: impl Fn() -> bool) -> bool {
-    admin && drive && spins()
+fn by_table(admin: bool, drive: bool, nvme: bool, spins: bool) -> bool {
+    admin && drive && (nvme || spins)
 }
 
 /// `admin`: whether the program has administrator rights and the whole of `path` is wanted.
 pub fn scan(path: &str, admin: bool, p: &Progress) -> Result<(Tree, Way), String> {
     #[cfg(windows)]
-    if by_table(admin, is_drive(path), || crate::walk::spinning(path)) {
+    if by_table(admin, is_drive(path), crate::walk::nvme(path), crate::walk::spinning(path)) {
         match crate::mft::scan(path.as_bytes()[0] as char, p) {
             Ok(t) if believable(t.node(t.root).alloc, crate::sys::space(path)) => return Ok((t, Way::Table)),
             // found too much or too little: then something was read wrongly
@@ -105,10 +107,11 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn only_drives_with_a_moving_head_are_read_from_the_table() {
-        assert!(by_table(true, true, || true));
-        assert!(!by_table(true, true, || false), "SSD");
-        assert!(!by_table(false, true, || true) && !by_table(true, false, || true));
+    fn the_kind_of_drive_decides() {
+        assert!(by_table(true, true, true, false), "NVMe");
+        assert!(by_table(true, true, false, true), "moving head");
+        assert!(!by_table(true, true, false, false), "SATA SSD");
+        assert!(!by_table(false, true, true, false) && !by_table(true, false, true, false));
     }
 
     #[test]
