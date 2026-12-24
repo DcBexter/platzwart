@@ -458,8 +458,13 @@ impl App {
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), tree.name(id)));
             paint_row(ui, r, sel.contains(&id), id == cur);
             let x = cells[0].left() + 4.0 + deep as f32 * 16.0;
-            let sign = kids.then_some(if open.contains(&id) { icon::CARET_DOWN } else { icon::CARET_RIGHT });
-            folder_row(ui, tree, id, cells, x, sign, colors);
+            let weak = weak(ui, sel.contains(&id));
+            if kids {
+                let sign = if open.contains(&id) { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+                let at = pos2(x + ARROW / 2.0, cells[0].center().y);
+                ui.painter().with_clip_rect(cells[0]).text(at, Align2::CENTER_CENTER, sign, icons(9.0), weak);
+            }
+            folder_row(ui, tree, id, cells, x + ARROW, weak, colors);
             let on_arrow = kids && r.interact_pointer_pos().is_some_and(|m| (x..x + ARROW).contains(&m.x));
             if r.clicked() && on_arrow {
                 acts.push(Act::Toggle(id));
@@ -644,7 +649,7 @@ impl App {
                 share_cell(ui, c, e.alloc as f64 / all, p);
             }
             for (c, s) in cells.iter().skip(2).zip([bytes(e.alloc), count(e.files as u64)]) {
-                right(ui, *c, s, p);
+                right(ui, *c, s, weak(ui, only == Some(id)));
             }
             if r.double_clicked() {
                 acts.push(Act::FilesOf(Some(id)));
@@ -994,8 +999,13 @@ fn text(ui: &Ui, cell: Rect, x: f32, s: &str, color: Color32) {
     ui.painter().galley(pos2(x, cell.center().y - g.size().y / 2.0), g, color);
 }
 
-fn right(ui: &Ui, cell: Rect, s: String, p: &Pal) {
-    let color = if s == "0 B" || s == "0" { p.weak } else { ui.visuals().text_color() };
+/// Weak text would be hard to read on a chosen row.
+fn weak(ui: &Ui, chosen: bool) -> Color32 {
+    if chosen { ui.visuals().text_color() } else { pal(ui).weak }
+}
+
+fn right(ui: &Ui, cell: Rect, s: String, weak: Color32) {
+    let color = if s == "0 B" || s == "0" { weak } else { ui.visuals().text_color() };
     ui.painter().with_clip_rect(cell).text(
         cell.right_center() - vec2(6.0, 0.0),
         Align2::RIGHT_CENTER,
@@ -1024,20 +1034,20 @@ fn share_cell(ui: &Ui, cell: Rect, part: f64, p: &Pal) {
     );
 }
 
-fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Color32], p: &Pal) {
+fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Color32], weak: Color32) {
     let n = tree.node(id);
     let clip = ui.painter().with_clip_rect(cell);
     if n.is_dir() {
         let sign = if n.parent == NONE && crate::scan::is_drive(&tree.path) { icon::HARD_DRIVE } else { icon::FOLDER };
         clip.text(at + vec2(8.0, 0.0), Align2::CENTER_CENTER, sign, icons(14.0), FOLDER_COLOR);
     } else if cell.contains(at) {
-        swatch(ui, at + vec2(8.0, 0.0), colors.get(n.ext as usize).copied().unwrap_or(p.weak));
+        swatch(ui, at + vec2(8.0, 0.0), colors.get(n.ext as usize).copied().unwrap_or(pal(ui).weak));
     }
     let mut end = cell;
     let mark = if n.is(DENIED) {
-        Some((icon::LOCK_SIMPLE, p.warn))
+        Some((icon::LOCK_SIMPLE, pal(ui).warn))
     } else if n.is(LINK) || n.is(JUNCTION) {
-        Some((icon::LINK, p.weak))
+        Some((icon::LINK, weak))
     } else {
         None
     };
@@ -1045,32 +1055,23 @@ fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Colo
         end.max.x -= 20.0;
         clip.text(cell.right_center() - vec2(12.0, 0.0), Align2::CENTER_CENTER, sign, icons(11.0), c);
     }
-    let color = if n.is(HIDDEN) { p.weak } else { ui.visuals().text_color() };
+    let color = if n.is(HIDDEN) { weak } else { ui.visuals().text_color() };
     text(ui, end, at.x + 20.0, &tree.name(id), color);
 }
 
-/// What stands in a row of the tree; `x` is where its arrow begins, `sign` the arrow.
-fn folder_row(ui: &Ui, tree: &Tree, id: u32, cells: &[Rect], x: f32, sign: Option<&str>, colors: &[Color32]) {
-    let (n, p, y) = (tree.node(id), pal(ui), cells[0].center().y);
-    if let Some(sign) = sign {
-        ui.painter().with_clip_rect(cells[0]).text(
-            pos2(x + ARROW / 2.0, y),
-            Align2::CENTER_CENTER,
-            sign,
-            icons(9.0),
-            p.weak,
-        );
-    }
-    name_cell(ui, cells[0], pos2(x + ARROW + 2.0, y), tree, id, colors, p);
+/// What stands in a row of the tree behind its arrow, which ends at `x`.
+fn folder_row(ui: &Ui, tree: &Tree, id: u32, cells: &[Rect], x: f32, weak: Color32, colors: &[Color32]) {
+    let n = tree.node(id);
+    name_cell(ui, cells[0], pos2(x + 2.0, cells[0].center().y), tree, id, colors, weak);
     if let Some(&c) = cells.get(1) {
         let whole = if n.parent == NONE { n.alloc } else { tree.node(n.parent).alloc };
-        share_cell(ui, c, if whole == 0 { 0.0 } else { n.alloc as f64 / whole as f64 }, p);
+        share_cell(ui, c, if whole == 0 { 0.0 } else { n.alloc as f64 / whole as f64 }, pal(ui));
     }
     let of_dir = |v: u32| if n.is_dir() { count(v as u64) } else { String::new() };
     for (c, s) in
         cells.iter().skip(2).zip([bytes(n.size), bytes(n.alloc), of_dir(n.files), of_dir(n.dirs), date(n.mtime)])
     {
-        right(ui, *c, s, p);
+        right(ui, *c, s, weak);
     }
 }
 
@@ -1086,15 +1087,15 @@ fn file_row(
     colors: &[Color32],
     acts: &mut Vec<Act>,
 ) {
-    let (n, p) = (tree.node(id), pal(ui));
+    let (n, weak) = (tree.node(id), weak(ui, sel.contains(&id)));
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), tree.name(id)));
     paint_row(ui, r, sel.contains(&id), id == cur);
-    name_cell(ui, cells[0], pos2(cells[0].left() + 6.0, r.rect.center().y), tree, id, colors, p);
+    name_cell(ui, cells[0], pos2(cells[0].left() + 6.0, r.rect.center().y), tree, id, colors, weak);
     if let Some(&c) = cells.get(1) {
-        text(ui, c, c.left() + 6.0, &tree.path_of(n.parent).display().to_string(), p.weak);
+        text(ui, c, c.left() + 6.0, &tree.path_of(n.parent).display().to_string(), weak);
     }
     for (c, s) in cells.iter().skip(2).zip([bytes(n.size), bytes(n.alloc), date(n.mtime)]) {
-        right(ui, *c, s, p);
+        right(ui, *c, s, weak);
     }
     if r.double_clicked() {
         acts.push(Act::Open);
