@@ -7,12 +7,14 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::Threading::{ProcessImageLoadPolicy, SetProcessMitigationPolicy};
+use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx};
 use windows_sys::Win32::UI::Shell::{
     IsUserAnAdmin, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
 };
@@ -66,6 +68,19 @@ pub fn german() -> bool {
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
+}
+
+/// Year, month and day where this computer stands, from seconds since 1970.
+pub fn local_date(seconds: u32) -> (i32, u32, u32) {
+    let since_1601 = (seconds as u64 + 11_644_473_600) * 10_000_000;
+    let at = FILETIME { dwLowDateTime: since_1601 as u32, dwHighDateTime: (since_1601 >> 32) as u32 };
+    let (mut utc, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    // SAFETY: all four live through the calls; without a time zone it is that of this computer
+    unsafe {
+        FileTimeToSystemTime(&at, &mut utc);
+        SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut here);
+    }
+    (here.wYear.into(), here.wMonth.into(), here.wDay.into())
 }
 
 /// Total and free bytes of the drive a path lies on.

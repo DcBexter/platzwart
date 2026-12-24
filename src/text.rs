@@ -56,8 +56,8 @@ pub fn date(seconds: u32) -> String {
     if seconds == 0 {
         return String::new();
     }
-    let d = chrono::DateTime::from_timestamp(seconds as i64, 0).unwrap_or_default().with_timezone(&chrono::Local);
-    d.format(t("%d.%m.%Y", "%Y-%m-%d")).to_string()
+    let (y, m, d) = crate::sys::local_date(seconds);
+    if german() { format!("{d:02}.{m:02}.{y}") } else { format!("{y}-{m:02}-{d:02}") }
 }
 
 pub fn freed_note(n: u64, freed: u64, for_good: bool) -> String {
@@ -132,6 +132,16 @@ mod tests {
         assert_eq!([bytes(508), bytes(1024), bytes(1 << 30)], ["508 B", "1,0 KB", "1,0 GB"]);
         assert_eq!([bytes(1048575), bytes(5 << 50)], ["1,0 MB", "5120,0 TB"]);
         assert_eq!([files(1), files(2)], ["1 Datei", "2 Dateien"]);
+    }
+
+    #[test]
+    fn dates() {
+        set_german(true);
+        // all at noon UTC, which is the same day from UTC-12 to UTC+11; the last is the last noon that fits
+        assert_eq!(
+            [0, 1_699_963_200, 1_709_208_000, 4_294_900_800].map(date),
+            ["", "14.11.2023", "29.02.2024", "06.02.2106"]
+        );
     }
 
     #[test]

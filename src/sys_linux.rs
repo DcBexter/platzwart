@@ -94,6 +94,17 @@ pub fn space(path: &str) -> Option<(u64, u64)> {
     Some(((v.f_blocks - v.f_bfree) * v.f_frsize + free, free))
 }
 
+/// Year, month and day where this computer stands, from seconds since 1970.
+pub fn local_date(seconds: u32) -> (i32, u32, u32) {
+    // SAFETY: zeros are a valid value of this struct of numbers, it and the time live through the call
+    let here = unsafe {
+        let mut here: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&seconds.into(), &mut here);
+        here
+    };
+    (here.tm_year + 1900, here.tm_mon as u32 + 1, here.tm_mday as u32)
+}
+
 /// The name a person gave the file system on a device.
 fn label(source: &str) -> Option<String> {
     let device = std::fs::canonicalize(source).ok()?;

@@ -30,7 +30,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use text::{bytes, count, decimal, files, t};
 use tree::{DENIED, JUNCTION, Tree};
 
@@ -249,7 +249,7 @@ impl News {
         }
         let file = sys::settings_dir().join("cli.json");
         let old: Looked = read_json(&file);
-        let now = chrono::Utc::now().timestamp();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
         let rx = rust_bausteine::update::is_due(old.last, now).then(|| {
             let (tx, rx) = mpsc::channel();
             let found = old.found.clone();
