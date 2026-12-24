@@ -1,3 +1,23 @@
+## Neu in 0.6.0
+
+- **Kurzer Befehl im Terminal:** Unter Windows startet `platzwart` jetzt die Version fürs Terminal, `platzwart-cli` geht weiterhin. Wer schon eine frühere Version hat, installiert dafür einmal mit `Platzwart-Setup.exe` und öffnet ein neues Terminal.
+- **Einstellungen gehen nicht mehr verloren:** Ist die Datei beschädigt, wird sie aufgehoben und das Programm sagt Bescheid. Ist sie beim Start gesperrt, bleibt sie unverändert.
+- **Schneller mit Administratorrechten:** SATA-SSDs werden deutlich schneller eingelesen.
+- **Genauere Größen:** Eine Datei mit mehreren Namen (Hardlinks) zählt unter Windows nur noch einmal.
+- **Neuerungen im Terminal:** `platzwart-cli update` zeigt vor der Installation, was seit der installierten Version neu ist.
+- **Kästchen in Menüs:** Leere Kästchen und Auswahlpunkte sind in Menüs wieder zu sehen.
+- Kleine Verbesserungen im Hintergrund
+
+## New in 0.6.0
+
+- **Short command in the terminal:** On Windows `platzwart` now starts the version for the terminal, `platzwart-cli` still works. If you already have an earlier version, install once with `Platzwart-Setup.exe` and open a new terminal.
+- **Settings no longer get lost:** A damaged file is kept and the program tells you. If the file is locked at the start, it stays unchanged.
+- **Faster with administrator rights:** SATA SSDs are read much faster.
+- **More accurate sizes:** On Windows, a file with several names (hard links) counts only once.
+- **What is new in the terminal:** Before installing, `platzwart-cli update` shows what is new since the installed version.
+- **Checkboxes in menus:** Empty checkboxes and option buttons can be seen in menus again.
+- Small improvements behind the scenes
+
 ## Neu in 0.5.1
 
 - **Installation:** Beim ersten Mal lässt sich der Ordner wählen. Danach bleibt es bei diesem Ordner.
