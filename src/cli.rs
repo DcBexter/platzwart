@@ -21,6 +21,7 @@ mod update;
 #[cfg_attr(not(windows), path = "walk_linux.rs")]
 mod walk;
 
+use crate::update::PROGRAM;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -230,7 +231,7 @@ impl News {
         let file = sys::settings_dir().join("cli.json");
         let old: Looked = read_json(&file);
         let now = chrono::Utc::now().timestamp();
-        let rx = update::due(old.last, now).then(|| {
+        let rx = egui_app_update::is_due(old.last, now).then(|| {
             let (tx, rx) = mpsc::channel();
             let found = old.found.clone();
             std::thread::spawn(move || {
@@ -240,14 +241,14 @@ impl News {
                 };
                 // before the look: without the internet it must not hold up every start
                 write(found);
-                if let Ok(v) = update::look() {
+                if let Ok(v) = look() {
                     write(v.clone().unwrap_or_default());
                     let _ = tx.send(v);
                 }
             });
             rx
         });
-        News { found: Some(old.found).filter(|v| update::newer(v, update::VERSION)), rx }
+        News { found: Some(old.found).filter(|v| egui_app_update::is_newer(v, PROGRAM.version)), rx }
     }
 
     /// Takes in the answer, if it comes in this time.
@@ -279,13 +280,18 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
     std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// The newer version, when there is one.
+fn look() -> Result<Option<String>, String> {
+    Ok(egui_app_update::find_newer_version(&PROGRAM)?.map(|found| found.0))
+}
+
 fn install_newest() -> Result<(), String> {
-    let Some(v) = update::look()? else {
-        println!("Version {} {}", update::VERSION, t("ist die neueste.", "is the newest one."));
+    let Some(v) = look()? else {
+        println!("Version {} {}", PROGRAM.version, t("ist die neueste.", "is the newest one."));
         return Ok(());
     };
     println!("{} {v} …", t("Lädt und installiert Version", "Loads and installs version"));
-    update::check(&update::install(&v)?)?;
+    egui_app_update::install(&PROGRAM, &v)?;
     println!("{} {v}.", t("Fertig, Platzwart ist jetzt Version", "Done, Platzwart is now version"));
     Ok(())
 }
@@ -423,14 +429,18 @@ fn run(mut args: Args, window: &Settings) -> Result<(), String> {
 fn main() {
     #[cfg(windows)]
     sys::only_system_libraries();
-    update::clean_up();
     let window: Settings = read_json(&sys::settings_dir().join("settings.json"));
     text::set_german(match &*window.language {
         "de" => true,
         "en" => false,
         _ => sys::german(),
     });
-    let (code, text) = match parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into())) {
+    let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()));
+    // an update asks the new version for this; until it has answered, the one before is still needed
+    if asked != Ok(Asked::Version) {
+        egui_app_update::clean_up(&PROGRAM);
+    }
+    let (code, text) = match asked {
         Ok(Asked::Help) => (0, help().into()),
         Ok(Asked::Version) => (0, concat!("platzwart-cli ", env!("CARGO_PKG_VERSION")).into()),
         Ok(Asked::Run(args)) => run(args, &window).map_or_else(|e| (1, e), |()| (0, String::new())),
