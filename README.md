@@ -47,30 +47,22 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 
 ## Im Terminal
 
-`platzwart-cli` liest mit demselben Kern wie das Fenster ein und braucht keinen Desktop, läuft also auch über SSH. Es ist im Windows-Installer und in den Linux-Paketen enthalten.
-
-In Windows genügt nach dem Installieren `platzwart`, dafür ein neues Terminal öffnen. Wer von 0.5.1 oder früher kommt, führt dafür einmal `Platzwart-Setup.exe` aus, die Update-Funktion allein richtet den kurzen Befehl nicht ein. In Linux öffnet `platzwart` das Fenster.
+Die Terminal-Version liest mit demselben Kern wie das Fenster ein und braucht keinen Desktop, läuft also auch über SSH. Sie ist im Windows-Installer und in den Linux-Paketen enthalten.
 
 ```
-platzwart-cli               # Laufwerk wählen
-platzwart-cli D:\Fotos      # Ordner gleich einlesen
-platzwart-cli -l D:\Fotos   # nur eine kurze Liste ausgeben
-platzwart-cli -lf -n 50 D:\ # die 50 größten Dateien
-platzwart-cli update        # neueste Version installieren
+platzwart               # Laufwerk wählen
+platzwart D:\Fotos      # Ordner gleich einlesen
+platzwart -l D:\Fotos   # nur eine kurze Liste ausgeben
+platzwart -lf -n 50 D:\ # die 50 größten Dateien
+platzwart update        # neueste Version installieren
 ```
 
-```
-╭ Platzwart D:\ ───────────────────────────────────── 620.000 Dateien · 930,0 GB · 2,2 s ╮
-│ ▸ Spiele\                    412,0 GB ██████████▋░░░░░░░░░░░░░  44,3 %                  │
-│   Videos\                    231,0 GB ██████░░░░░░░░░░░░░░░░░░  24,8 %                  │
-│   Backup.zip                 118,0 GB ███░░░░░░░░░░░░░░░░░░░░░  12,7 %                  │
-╰ ↑↓←→ bewegen  / suchen  f Dateien  r neu  Entf Papierkorb  q Ende ─────────────── 1/14 ╯
-```
-
+- Nach dem Installieren ein neues Terminal öffnen. Wer von 0.5.1 oder früher kommt, führt einmal `Platzwart-Setup.exe` aus, ein Update allein richtet den Befehl nicht ein.
+- In Linux heißt der Befehl `platzwart-cli`, dort öffnet `platzwart` das Fenster.
 - Wird die Ausgabe umgeleitet, kommt immer die Liste, ohne Farben und Balken.
-- Gesperrte Ordner liest es in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann es nicht.
+- Gesperrte Ordner liest sie in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann sie nicht.
 - Duplikate, Kachelkarte und endgültiges Löschen gibt es nur im Fenster.
-- Gibt es eine neue Version, sagt es Bescheid. Ein Update erneuert immer beide Programme, wenn sie im selben Ordner liegen, egal von welchem es ausgeht.
+- Gibt es eine neue Version, sagt sie Bescheid. Ein Update erneuert immer beide Programme, wenn sie im selben Ordner liegen, egal von welchem es ausgeht.
 
 ## Gut zu wissen
 
@@ -86,6 +78,9 @@ platzwart-cli update        # neueste Version installieren
 <tr>
 <td width="50%" align="center"><img src="packaging/bildschirm.png" alt="Ordnerliste, Dateitypen und bunte Kachelkarte eines Ordners mit 85 GB"><br><b>Kachelkarte</b><br>Große Brocken fallen sofort auf, auch wenn sie tief in Unterordnern stecken.</td>
 <td width="50%" align="center"><img src="packaging/duplikate.png" alt="Gefundene Duplikate in Gruppen, alle bis auf die neueste Datei sind markiert"><br><b>Duplikate</b><br>Zeigt, was doppelt da ist und wie viel Platz es zurückbringt. Ein Klick markiert alles bis auf die neueste Datei.</td>
+</tr>
+<tr>
+<td colspan="2" align="center"><img src="packaging/terminal.png" alt="Ordner eines Verzeichnisses mit 86 GB im Terminal, nach Größe sortiert und mit Balken"><br><b>Terminal</b><br>Dieselbe Übersicht ohne Fenster, mit den Pfeiltasten durch alle Ordner, auch über SSH.</td>
 </tr>
 </table>
 
