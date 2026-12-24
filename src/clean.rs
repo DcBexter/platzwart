@@ -1,10 +1,11 @@
 //! Removing files and folders: into the recycle bin or for good, never what the system needs to run.
 
 use crate::scan::long_path;
-use crate::text::t;
+use crate::text::{reason, t};
 #[cfg(windows)]
 use crate::tree::HIDDEN;
 use crate::tree::Tree;
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
@@ -122,6 +123,8 @@ pub struct Done {
     pub error: Option<String>,
     /// for certain nothing of it was deleted
     pub whole: bool,
+    /// more rights could have helped
+    pub denied: bool,
     /// nothing of it is left
     pub gone: bool,
 }
@@ -152,8 +155,7 @@ pub fn start(
         let one = |(id, path): (u32, PathBuf)| {
             let checked = still_there(Path::new(&root), real.as_deref(), &path);
             let refused = checked.is_err();
-            let r = checked
-                .and_then(|()| if for_good { remove(&path) } else { trash::delete(&path).map_err(|e| e.to_string()) });
+            let r = checked.and_then(|()| if for_good { remove(&path) } else { recycle(&path) });
             at.fetch_add(1, Relaxed);
             wake();
             Done {
@@ -161,9 +163,12 @@ pub fn start(
                 // `NotFound` would also be a network that is off
                 gone: !refused
                     && long_path(&path).symlink_metadata().is_err_and(|e| matches!(e.raw_os_error(), Some(2 | 3))),
-                whole: refused,
+                // the last is what `kept` makes of it, not the system
+                whole: refused
+                    || r.as_ref().is_err_and(|e| e.kind() == ErrorKind::Unsupported && e.raw_os_error().is_none()),
                 path,
-                error: r.err(),
+                error: r.as_ref().err().map(reason),
+                denied: r.is_err_and(|e| e.kind() == ErrorKind::PermissionDenied),
             }
         };
         let done = list.into_iter().take_while(|_| !stop.load(Relaxed)).map(one).collect();
@@ -178,7 +183,7 @@ pub fn start(
 // ponytail: an exchange in the instant between this and the deletion stays possible; only deleting by handle would rule it
 // out. Nor does a path tell drives apart: another one with the same letter goes unnoticed, and one that was mounted on the way
 // since, under Windows only one without a letter
-fn still_there(root: &Path, real: Option<&Path>, path: &Path) -> Result<(), String> {
+fn still_there(root: &Path, real: Option<&Path>, path: &Path) -> Result<(), Error> {
     // one question for the whole way, as there can be thousands of entries
     let straight = || {
         let dir = path.parent()?;
@@ -193,20 +198,59 @@ fn still_there(root: &Path, real: Option<&Path>, path: &Path) -> Result<(), Stri
         return Ok(());
     }
     // the folder may be gone, or the network off
-    long_path(root).metadata().map_err(|e| e.to_string())?;
-    Err(t("Der Ordner führt inzwischen woandershin.", "The folder leads somewhere else by now.").into())
+    long_path(root).metadata()?;
+    Err(Error::other(t("Der Ordner führt inzwischen woandershin.", "The folder leads somewhere else by now.")))
 }
 
-fn remove(path: &Path) -> Result<(), String> {
+fn remove(path: &Path) -> Result<(), Error> {
     let p = long_path(path);
-    let kind = p.symlink_metadata().map_err(|e| e.to_string())?.file_type();
+    let kind = p.symlink_metadata()?.file_type();
     // the standard library never follows a junction or link out of the folder
-    let r = if kind.is_dir() {
-        std::fs::remove_dir_all(&p)
-    } else {
-        std::fs::remove_file(&p).or_else(|e| if kind.is_symlink() { std::fs::remove_dir(&p) } else { Err(e) })
+    if kind.is_dir() {
+        return std::fs::remove_dir_all(&p);
+    }
+    std::fs::remove_file(&p).or_else(|e| if kind.is_symlink() { std::fs::remove_dir(&p) } else { Err(e) })
+}
+
+fn recycle(path: &Path) -> Result<(), Error> {
+    // without this, Windows takes `folder.` on the way for `folder`, and what lies there would go
+    trash::delete(long_path(path)).map_err(kept)
+}
+
+/// Why something did not go to the recycle bin, where possible in the numbers `reason` knows.
+fn kept(e: trash::Error) -> Error {
+    let no_bin = || {
+        let text = t(
+            "Hier geht es nicht in den Papierkorb. Endgültig löschen: Umschalt+Entf.",
+            "The Recycle Bin does not work here. Delete for good: Shift+Del.",
+        );
+        Error::new(ErrorKind::Unsupported, text)
     };
-    r.map_err(|e| e.to_string())
+    match e {
+        #[cfg(windows)]
+        trash::Error::Os { code, description } => match code as u32 {
+            // the recycle bin has its own: no rights, in use, not there, network gone
+            0x8027_0002 | 0x8027_0021 | 0x8027_0022 => Error::from_raw_os_error(5),
+            0x8027_0027 | 0x8027_0028 => Error::from_raw_os_error(32),
+            0x8027_0023 | 0x8027_0024 => Error::from_raw_os_error(2),
+            0x8027_0025 | 0x8027_0026 => Error::from_raw_os_error(53),
+            // unknown, none on this drive, too large, too deep, not found, and names like `con` or with a dot at the end
+            0x8027_0035..=0x8027_0038 | 0x8027_003A | 0x8007_007B => no_bin(),
+            // one of the system
+            c if c >> 16 == 0x8007 => Error::from_raw_os_error((c & 0xFFFF) as i32),
+            _ => Error::other(description),
+        },
+        #[cfg(not(windows))]
+        trash::Error::Os { description, .. } => Error::other(description),
+        #[cfg(not(windows))]
+        trash::Error::FileSystem { source, .. } => source,
+        trash::Error::Unknown { description } => Error::other(description),
+        // no rights, or a drive that does not say where a folder really lies
+        trash::Error::CanonicalizePath { original } => {
+            original.canonicalize().err().filter(|e| e.kind() == ErrorKind::PermissionDenied).unwrap_or_else(no_bin)
+        }
+        e => Error::other(e.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -315,6 +359,8 @@ pub mod tests {
         job.rx.recv().unwrap().pop().unwrap()
     }
 
+    #[cfg(windows)]
+    const NO_BIN: Option<&str> = Some("Hier geht es nicht in den Papierkorb. Endgültig löschen: Umschalt+Entf.");
     const ELSEWHERE: Option<&str> = Some("Der Ordner führt inzwischen woandershin.");
 
     #[test]
@@ -341,7 +387,7 @@ pub mod tests {
         // when the folder that was read is gone altogether, that is what is said
         let gone = dir.join("weg");
         let done = delete(&gone, roots[1].0.clone(), &gone.join("x"), true);
-        assert!(!done.gone && done.error.is_some() && done.error.as_deref() != ELSEWHERE);
+        assert!(!done.gone && done.error.as_deref() == Some("Das gibt es nicht (mehr)."));
         // a link that was there from the start is no hindrance
         let root = was.join("tief");
         assert!(delete(&root, led_to(&root), &root.join("wichtig"), true).gone);
@@ -361,6 +407,9 @@ pub mod tests {
             std::fs::create_dir(&was).unwrap();
             std::fs::write(was.join("weg"), "x").unwrap();
             let real = led_to(&was);
+            // there is no recycle bin on the network
+            let done = delete(&was, real.clone(), &was.join("weg"), false);
+            assert!(done.error.as_deref() == NO_BIN && done.whole && !done.gone, "{:?}", done.error);
             assert!(delete(&was, real.clone(), &was.join("weg"), true).gone);
             std::fs::remove_dir(&was).unwrap();
             link(&dir.join("war_ordner"), &dir.join("bleibt"));
@@ -406,6 +455,75 @@ pub mod tests {
         assert!(done[1].gone && done[1].error.is_some());
         assert!(keep.join("wichtig").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_another_program_uses_stays() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("platzwart-benutzt-");
+        let file = dir.join("offen");
+        std::fs::write(&file, "x").unwrap();
+        let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        for for_good in [true, false] {
+            // the file itself, and the folder it lies in
+            for d in [&file, &dir].map(|path| delete(&dir, led_to(&dir), path, for_good)) {
+                assert_eq!(d.error.as_deref(), Some("Ein anderes Programm benutzt es gerade."));
+                assert!(!d.gone && !d.denied);
+            }
+        }
+        drop(open);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_the_bin_says() {
+        let say = |code: u32| reason(&kept(trash::Error::Os { code: code as i32, description: "raw".into() }));
+        assert_eq!([0x8027_0021, 0x8007_0005].map(say), ["Der Zugriff ist gesperrt."; 2]);
+        for code in [0x8027_0036, 0x8027_0037, 0x8027_0038, 0x8027_003A, 0x8007_007B] {
+            assert_eq!(Some(&*say(code)), NO_BIN, "{code:x}");
+        }
+        assert_eq!([0x8027_0034, 0x8027_0039].map(say), ["raw"; 2]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn names_the_bin_does_not_take() {
+        let dir = folder("platzwart-namen-");
+        for name in ["ordner.", "ordner"] {
+            std::fs::create_dir(long_path(&dir.join(name))).unwrap();
+            std::fs::write(long_path(&dir.join(name).join("a.txt")), "a").unwrap();
+        }
+        for name in ["punkt.", "con", "leer "] {
+            std::fs::write(long_path(&dir.join(name)), "x").unwrap();
+        }
+        for name in [r"ordner.\a.txt", "punkt.", "con", "leer "] {
+            let done = delete(&dir, led_to(&dir), &dir.join(name), false);
+            assert!(dir.join("ordner").join("a.txt").exists(), "Windows takes one folder for the other");
+            assert!(done.error.as_deref() == NO_BIN && done.whole && !done.gone, "{name}: {:?}", done.error);
+            assert!(delete(&dir, led_to(&dir), &dir.join(name), true).gone);
+        }
+        std::fs::remove_dir_all(long_path(&dir)).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_folder_is_no_missing_bin() {
+        let dir = folder("platzwart-gesperrt-");
+        let deep = dir.join("zu").join("tief");
+        std::fs::create_dir_all(&deep).unwrap();
+        let rights = |args: &[&str]| {
+            let done = std::process::Command::new("icacls").arg(dir.join("zu")).args(args).output().unwrap();
+            assert!(done.status.success());
+        };
+        rights(&["/deny", "*S-1-1-0:(OI)(CI)F"]);
+        let done = delete(&dir, led_to(&dir), &deep.join("fehlt"), false);
+        // an administrator may get in all the same
+        let open = led_to(&deep).is_some();
+        rights(&["/remove:d", "*S-1-1-0"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(open || done.denied && done.error.as_deref() == Some("Der Zugriff ist gesperrt."), "{:?}", done.error);
     }
 
     #[test]

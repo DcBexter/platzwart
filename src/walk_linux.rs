@@ -2,6 +2,7 @@
 
 use crate::scan::Progress;
 use crate::sys::{Mount, mounts};
+use crate::text::reason;
 use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, LINK, Node, Part, Tree};
 use std::collections::HashSet;
 use std::fs::{DirEntry, Metadata};
@@ -60,8 +61,8 @@ struct Walk<'a> {
 
 pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     let root = PathBuf::from(path);
-    let dev = root.metadata().map_err(|e| e.to_string())?.dev();
-    std::fs::read_dir(&root).map_err(|e| e.to_string())?;
+    let dev = root.metadata().map_err(|e| reason(&e))?.dev();
+    std::fs::read_dir(&root).map_err(|e| reason(&e))?;
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
     let threads = if spinning(path) { 4 } else { cpus.clamp(4, 64) };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;

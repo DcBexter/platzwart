@@ -1,6 +1,7 @@
 //! Reads folder by folder under Windows, with as many threads as the processor has.
 
 use crate::scan::Progress;
+use crate::text::reason;
 use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, LINK, Node, Part, Tree};
 use rayon::slice::ParallelSliceMut;
 use std::cell::RefCell;
@@ -194,11 +195,16 @@ thread_local! {
 }
 
 pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
+    let root = long_path(Path::new(path));
+    // a file can be opened like a folder and would look like one that is locked
+    if root.metadata().map_err(|e| reason(&e))?.is_file() {
+        return Err(reason(&std::io::ErrorKind::NotADirectory.into()));
+    }
     let open = OpenOptions::new()
         .access_mode(FILE_LIST_DIRECTORY | SYNCHRONIZE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(long_path(Path::new(path)))
-        .map_err(|e| e.to_string())?;
+        .open(root)
+        .map_err(|e| reason(&e))?;
     let (ntfs, own, cluster) = volume_of(path);
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
     let threads = if spinning(path) { 4 } else { cpus.clamp(4, 64) };
@@ -452,6 +458,13 @@ mod tests {
         assert_eq!((root.files, root.size, links), (3, 300_000, 1));
         assert!((200_000..300_000).contains(&root.alloc), "{}", root.alloc);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_folders() {
+        let not = |path: &str| folders(path, &Progress::default()).err().unwrap();
+        assert_eq!(not(&std::env::current_exe().unwrap().display().to_string()), "Das ist kein Ordner.");
+        assert_eq!(not(r"C:\gibt es nicht"), "Das gibt es nicht (mehr).");
     }
 
     #[test]

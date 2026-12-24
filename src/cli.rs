@@ -31,7 +31,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use text::{bytes, count, decimal, files, t};
+use text::{bytes, count, decimal, files, reason, t};
 use tree::{DENIED, JUNCTION, Tree};
 
 /// Which list is shown.
@@ -453,7 +453,7 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
         Some(path) => {
             let s = scan::start(path, None, || {});
             let (read, took) = wait(&s.rx, || so_far(&s.p))?;
-            let tree = Arc::new(read?.0);
+            let tree = Arc::new(read.map_err(|e| format!("{}: {e}", harmless(&s.path)))?.0);
             let done = if args.show == Show::Dups {
                 let d = dups::start(tree.clone(), window.dup_least, || {});
                 out.dups(&tree, took, &wait(&d.rx, || compared(&d.p))?, args.most)
@@ -475,8 +475,16 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
 fn run(mut args: Args, window: &Settings) -> Result<(), String> {
     if let Some(p) = &mut args.path {
         *p = sys::tidy(p);
-        if !Path::new(p).is_dir() {
-            return Err(format!("{} {}", harmless(p), t("ist kein Ordner.", "is not a folder.")));
+        if p.is_empty() {
+            return Err(t("Der Pfad ist leer.", "The path is empty.").into());
+        }
+        let no = match Path::new(p).metadata() {
+            Ok(m) if m.is_dir() => None,
+            Ok(_) => Some(io::ErrorKind::NotADirectory.into()),
+            Err(e) => Some(e),
+        };
+        if let Some(e) = no {
+            return Err(format!("{}: {}", harmless(p), reason(&e)));
         }
     }
     let person = io::stdout().is_terminal() && io::stderr().is_terminal();

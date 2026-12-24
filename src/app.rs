@@ -639,6 +639,7 @@ impl App {
         let below = self.rows.iter().map(|r| r.0).skip_while(|&i| i != self.cur);
         let next = below.into_iter().find(|&i| !tree.up(i).any(|a| ids.contains(&a)));
         let (mut gone, mut freed, mut bad, mut again) = (Vec::new(), 0, Vec::new(), Vec::new());
+        let denied = done.iter().any(|d| d.denied);
         for d in done {
             if d.gone {
                 freed += tree.node(d.id).alloc;
@@ -665,7 +666,7 @@ impl App {
         // some of these folders may be empty by now
         self.read_again(ctx, again);
         if !bad.is_empty() {
-            if sys::CAN_ELEVATE && !self.admin {
+            if sys::CAN_ELEVATE && !self.admin && denied {
                 bad.push(
                     t(
                         "Mit Administratorrechten klappt es vielleicht: Datei → Als Administrator neu starten.",
@@ -1211,25 +1212,32 @@ mod tests {
         };
         let [half, too, open] = ["halb", "auch", "offen"].map(|name| find(&app, name));
         app.open.insert(open);
-        let left = |id, name: &str| clean::Done {
-            id,
-            path: dir.join(name),
-            error: Some("x".into()),
-            whole: false,
-            gone: false,
+        let left = |id, name: &str, denied| {
+            let (path, error) = (dir.join(name), Some("x".into()));
+            clean::Done { id, path, error, whole: false, denied, gone: false }
         };
         for name in ["halb", "auch"] {
             std::fs::remove_dir(dir.join(name).join("tief")).unwrap();
         }
-        app.deleted(&ctx, vec![left(half, "halb"), left(too, "auch")], true);
+        let lines = |app: &App| match &app.dialog {
+            Some(Dialog::Text { lines, bad: true, .. }) => lines.len(),
+            _ => 0,
+        };
+        app.admin = false;
+        app.deleted(&ctx, vec![left(half, "halb", false), left(too, "auch", false)], true);
+        assert_eq!(lines(&app), 2);
         app.note = "frei".into();
         until(&mut app, &|a| a.scan.is_none());
         let tree = app.tree.clone().unwrap();
         assert_eq!([half, too, open].map(|id| tree.node(id).dirs), [0, 0, 1]);
         assert!(tree.node(0).dirs == 4 && app.note == "frei" && app.open.contains(&open) && find(&app, "auch") == too);
+        // rights are only worth a word where they are missing
+        app.deleted(&ctx, vec![left(half, "halb", true)], true);
+        assert_eq!(lines(&app), 1 + sys::CAN_ELEVATE as usize);
+        until(&mut app, &|a| a.scan.is_none());
         // nothing of it was deleted, so there is nothing to read again
-        app.deleted(&ctx, vec![clean::Done { whole: true, ..left(half, "halb") }], false);
-        assert!(matches!(&app.dialog, Some(Dialog::Text { bad: true, .. })) && app.scan.is_none());
+        app.deleted(&ctx, vec![clean::Done { whole: true, ..left(half, "halb", false) }], false);
+        assert!(lines(&app) == 1 && app.scan.is_none());
         app.dialog = None;
         // the folder that was read itself
         app.delete(&ctx, vec![0], true);
