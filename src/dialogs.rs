@@ -35,7 +35,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
         Dialog::Text { title, bad, .. } => format!("{}  {title}", if *bad { icon::WARNING } else { icon::INFO }),
     };
-    let r = egui_look::dialog(ctx, &head, 500.0, |ui| match &mut d {
+    let r = rust_bausteine::look::dialog(ctx, &head, 500.0, |ui| match &mut d {
         Dialog::Delete { list, stays, for_good } => confirm(app, ui, &mut f, list, stays, *for_good),
         Dialog::Text { lines, .. } => message(ui, &mut f, lines),
     });
@@ -64,7 +64,7 @@ fn confirm(app: &mut App, ui: &mut Ui, f: &mut Face, list: &[u32], stays: &[(Str
         ui.checkbox(&mut never, t("Beim Papierkorb nicht mehr nachfragen", "Do not ask again for the recycle bin"));
         app.set.ask_bin = !never;
     }
-    egui_look::buttons(ui, |ui| {
+    rust_bausteine::look::buttons(ui, |ui| {
         if yes_or_no(ui, f, for_good) {
             app.save();
             app.delete(ui.ctx(), list.to_vec(), for_good);
@@ -73,7 +73,7 @@ fn confirm(app: &mut App, ui: &mut Ui, f: &mut Face, list: &[u32], stays: &[(Str
 }
 
 fn what_goes(ui: &mut Ui, tree: &Tree, list: &[u32]) {
-    egui_look::card(ui, |ui| {
+    rust_bausteine::look::card(ui, |ui| {
         egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
             for &i in list.iter().take(100) {
                 ui.horizontal(|ui| path_and_size(ui, &tree.path_of(i).display().to_string(), tree.node(i).alloc));
@@ -97,12 +97,12 @@ fn path_and_size(ui: &mut Ui, path: &str, size: u64) {
 /// The buttons below the question. When deleting for good, Enter must not do it at once: "Cancel" has the keyboard.
 fn yes_or_no(ui: &mut Ui, f: &mut Face, for_good: bool) -> bool {
     let go = if for_good {
-        egui_look::danger_button(ui, t("Endgültig löschen", "Delete for good"))
+        rust_bausteine::look::danger_button(ui, t("Endgültig löschen", "Delete for good"))
     } else {
-        egui_look::main_button(ui, t("In den Papierkorb", "Recycle"))
+        rust_bausteine::look::main_button(ui, t("In den Papierkorb", "Recycle"))
     };
     let go = f.closes(go, !for_good);
-    let no = egui_look::button(ui, t("Abbrechen", "Cancel"));
+    let no = rust_bausteine::look::button(ui, t("Abbrechen", "Cancel"));
     f.closes(no, for_good);
     go
 }
@@ -113,8 +113,8 @@ fn message(ui: &mut Ui, f: &mut Face, lines: &[String]) {
             ui.add(egui::Label::new(l).wrap().selectable(true));
         }
     });
-    egui_look::buttons(ui, |ui| {
-        let ok = egui_look::main_button(ui, "OK");
+    rust_bausteine::look::buttons(ui, |ui| {
+        let ok = rust_bausteine::look::main_button(ui, "OK");
         f.closes(ok, true)
     });
 }

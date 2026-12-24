@@ -7,8 +7,8 @@ use crate::tree::{DIR, GONE, NONE, Tree};
 use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
 use eframe::egui::{self, Color32, Key, Modifiers};
-use egui_app_update::Event;
 use rayon::prelude::*;
+use rust_bausteine::update::Event;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
@@ -37,7 +37,7 @@ pub struct Settings {
     /// the same as `update.off`, for the terminal and for versions before 0.4.0
     pub no_update_look: bool,
     #[serde(flatten)]
-    pub update: egui_app_update::Settings,
+    pub update: rust_bausteine::update::Settings,
     pub dup_least: u64,
 }
 
@@ -197,7 +197,7 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// a dialog that has just appeared takes the keyboard
     pub fresh_dialog: bool,
-    pub update: egui_app_update::Updater,
+    pub update: rust_bausteine::update::Updater,
     pub note: String,
     export: Option<mpsc::Receiver<Result<PathBuf, String>>>,
     pub acts: Vec<Act>,
@@ -260,7 +260,7 @@ impl App {
             job: None,
             dialog: None,
             fresh_dialog: false,
-            update: egui_app_update::Updater::new(update::PROGRAM),
+            update: rust_bausteine::update::Updater::new(update::PROGRAM),
             note: String::new(),
             export: None,
             acts: Vec::new(),
@@ -1091,7 +1091,7 @@ mod tests {
             std::fs::write(dir.join(f), vec![7; n]).unwrap();
         }
         let ctx = egui::Context::default();
-        egui_look::set_up(&ctx, egui_look::Density::Normal);
+        rust_bausteine::look::set_up(&ctx, rust_bausteine::look::Density::Normal);
         let mut app = App::new(&ctx, Some(dir.display().to_string()), Some("unused.png".into()), None);
         app.set.dup_least = 1;
         // a picture is not wanted here, only that nothing is saved

@@ -1,9 +1,9 @@
-//! Colours of the file types and, by way of `egui_look`, those of all programs; by way of `text` language and numbers.
+//! Colours of the file types and, by way of `rust_bausteine::look`, those of all programs; by way of `text` language and numbers.
 
 use eframe::egui::{Color32, FontId, RichText, Ui};
 
 pub use crate::text::*;
-pub use egui_look::{Pal, bold, icon, pal, step};
+pub use rust_bausteine::look::{Pal, bold, icon, pal, step};
 
 /// The colours of the file types, in the order of how much they take up. The last one is for all the others.
 // look: they tell the tiles of the map apart
@@ -41,5 +41,5 @@ pub fn title(text: impl Into<String>, size: f32) -> RichText {
 #[cfg(test)]
 #[test]
 fn distances_and_colours_are_shared() {
-    egui_look::check::sources(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    rust_bausteine::look::check::sources(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
 }

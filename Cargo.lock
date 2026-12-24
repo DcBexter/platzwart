@@ -1105,10 +1105,10 @@ dependencies = [
 
 [[package]]
 name = "egui-app-update"
-version = "0.1.0"
-source = "git+https://github.com/DcBexter/egui-app-update?tag=v0.1.0#86bb41b2d6009b1ec12f96898b47ba6ef7ca7d94"
+version = "0.3.0"
 dependencies = [
  "egui",
+ "egui-look",
  "serde",
  "serde_json",
  "sha2",
@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "egui-look"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -3024,18 +3024,17 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platzwart"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "blake3",
  "chrono",
  "eframe",
- "egui-app-update",
- "egui-look",
  "image",
  "libc",
  "ratatui",
  "rayon",
  "rfd",
+ "rust-bausteine",
  "serde",
  "serde_json",
  "trash",
@@ -3397,6 +3396,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rust-bausteine"
+version = "0.3.0"
+dependencies = [
+ "egui-app-update",
+ "egui-look",
 ]
 
 [[package]]

@@ -1,11 +1,7 @@
-## Neu in 0.4.0
+## Neu in 0.5.0
 
-- **Update abbrechen:** Beim Laden einer Version steht jetzt, wie weit es ist, und es lässt sich abbrechen.
-- **Sicherer beim Update:** Startet eine neue Version nicht, kommen auch unter Linux immer beide Programme in der vorigen Version zurück.
-- Die Fenster für Updates und **Hilfe → Über** sehen jetzt in allen Programmen von DcBexter gleich aus.
+- **Einheitliches Aussehen:** Farben, Knöpfe, Symbole und Abstände sind jetzt in allen Fenstern gleich, hell wie dunkel.
 
-## New in 0.4.0
+## New in 0.5.0
 
-- **Cancel an update:** While a version is loading, the window shows how far it is, and it can be cancelled.
-- **Safer updates:** If a new version does not start, both programs now always come back in the version before, on Linux too.
-- The windows for updates and **Help → About** now look the same in all programs by DcBexter.
+- **Consistent look:** Colours, buttons, signs and spacing are now the same in all windows, in light and dark mode.

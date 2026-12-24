@@ -96,7 +96,7 @@ impl App {
     }
 
     fn menu(&mut self, ui: &mut Ui) {
-        egui_look::menu_bar(ui, |ui| {
+        rust_bausteine::look::menu_bar(ui, |ui| {
             let loaded = self.tree.is_some() && self.scan.is_none();
             let one = loaded && self.cur != NONE;
             ui.menu_button(t("Datei", "File"), |ui| self.file_menu(ui, loaded));
@@ -148,7 +148,7 @@ impl App {
     fn menu_right(&mut self, ui: &mut Ui) {
         let p = pal(ui);
         if let Some(version) = self.update.newer(&self.set.update)
-            && egui_look::bar_button(ui, &format!("Update {version}")).clicked()
+            && rust_bausteine::look::bar_button(ui, &format!("Update {version}")).clicked()
         {
             self.acts.push(Act::NewVersion);
         }
@@ -206,7 +206,7 @@ impl App {
     }
 
     fn folder_choice(&mut self, ui: &mut Ui) {
-        if egui_look::button(ui, t("Ordner wählen …", "Choose a folder …")).clicked() {
+        if rust_bausteine::look::button(ui, t("Ordner wählen …", "Choose a folder …")).clicked() {
             self.acts.push(Act::PickFolder);
         }
         if !self.admin && self.set.ask_admin && self.drives.iter().any(Drive::has_table) {
@@ -243,7 +243,7 @@ impl App {
                 ui.add(egui::Spinner::new().size(28.0).color(p.accent));
             }
             ui.add_space(step::L);
-            if egui_look::button(ui, t("Abbrechen", "Cancel")).clicked() {
+            if rust_bausteine::look::button(ui, t("Abbrechen", "Cancel")).clicked() {
                 self.acts.push(Act::Stop);
             }
         });
@@ -532,12 +532,12 @@ impl App {
             let (read, total) = (d.p.read.load(Relaxed), d.p.total.load(Relaxed));
             ui.add(egui::ProgressBar::new(read as f32 / total.max(1) as f32).desired_width(220.0).fill(p.accent));
             ui.label(format!("{} {} {}", bytes(read), t("von", "of"), bytes(total)));
-            if egui_look::button(ui, t("Abbrechen", "Cancel")).clicked() {
+            if rust_bausteine::look::button(ui, t("Abbrechen", "Cancel")).clicked() {
                 self.acts.push(Act::StopDups);
             }
             return;
         }
-        if egui_look::main_button(ui, t("Duplikate suchen", "Find duplicates")).clicked() {
+        if rust_bausteine::look::main_button(ui, t("Duplikate suchen", "Find duplicates")).clicked() {
             self.acts.push(Act::FindDups);
         }
         let name = |b: u64| format!("{} {}", t("ab", "from"), if b <= 1 { "1 B".into() } else { bytes(b) });
@@ -547,7 +547,8 @@ impl App {
             }
         });
         if let Some(g) = self.groups.as_ref().filter(|g| !g.is_empty()) {
-            let button = egui_look::button(ui, t("Alle bis auf die neueste markieren", "Mark all but the newest"));
+            let button =
+                rust_bausteine::look::button(ui, t("Alle bis auf die neueste markieren", "Mark all but the newest"));
             if button.on_hover_text(t("Danach mit „Papierkorb“ aufräumen", "Then clean up with “Recycle”")).clicked()
             {
                 self.acts.push(Act::MarkSpare);

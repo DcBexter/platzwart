@@ -231,7 +231,7 @@ impl News {
         let file = sys::settings_dir().join("cli.json");
         let old: Looked = read_json(&file);
         let now = chrono::Utc::now().timestamp();
-        let rx = egui_app_update::is_due(old.last, now).then(|| {
+        let rx = rust_bausteine::update::is_due(old.last, now).then(|| {
             let (tx, rx) = mpsc::channel();
             let found = old.found.clone();
             std::thread::spawn(move || {
@@ -248,7 +248,7 @@ impl News {
             });
             rx
         });
-        News { found: Some(old.found).filter(|v| egui_app_update::is_newer(v, PROGRAM.version)), rx }
+        News { found: Some(old.found).filter(|v| rust_bausteine::update::is_newer(v, PROGRAM.version)), rx }
     }
 
     /// Takes in the answer, if it comes in this time.
@@ -282,7 +282,7 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
 
 /// The newer version, when there is one.
 fn look() -> Result<Option<String>, String> {
-    Ok(egui_app_update::find_newer_version(&PROGRAM)?.map(|found| found.0))
+    Ok(rust_bausteine::update::find_newer_version(&PROGRAM)?.map(|found| found.0))
 }
 
 fn install_newest() -> Result<(), String> {
@@ -291,7 +291,7 @@ fn install_newest() -> Result<(), String> {
         return Ok(());
     };
     println!("{} {v} …", t("Lädt und installiert Version", "Loads and installs version"));
-    egui_app_update::install(&PROGRAM, &v)?;
+    rust_bausteine::update::install(&PROGRAM, &v)?;
     println!("{} {v}.", t("Fertig, Platzwart ist jetzt Version", "Done, Platzwart is now version"));
     Ok(())
 }
@@ -438,7 +438,7 @@ fn main() {
     let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()));
     // an update asks the new version for this; until it has answered, the one before is still needed
     if asked != Ok(Asked::Version) {
-        egui_app_update::clean_up(&PROGRAM);
+        rust_bausteine::update::clean_up(&PROGRAM);
     }
     let (code, text) = match asked {
         Ok(Asked::Help) => (0, help().into()),
