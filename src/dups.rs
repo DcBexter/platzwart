@@ -31,6 +31,12 @@ impl Group {
     pub fn spare(&self) -> u64 {
         self.size * (self.ids.len() as u64).saturating_sub(1)
     }
+
+    /// The files that can go when the newest one stays.
+    pub fn all_but_newest(&self, tree: &Tree) -> impl Iterator<Item = u32> + '_ {
+        let keep = self.ids.iter().copied().max_by_key(|&i| (tree.node(i).mtime, std::cmp::Reverse(i)));
+        self.ids.iter().copied().filter(move |&i| Some(i) != keep)
+    }
 }
 
 pub struct Job {

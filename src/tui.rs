@@ -2,18 +2,21 @@
 //! It uses the sixteen colours of the terminal, so that it fits light and dark ones.
 
 use crate::scan::{self, Drive};
-use crate::text::{bytes, count, decimal, files, freed_note, t};
+use crate::text::{bytes, count, date, decimal, files, freed_note, t};
 use crate::tree::{DENIED, GONE, NONE, Tree};
-use crate::{News, Read, Scan, bar, clean, entry_name, folder_of, harmless, largest, part, percent, summary, sys};
+use crate::update::PROGRAM;
+use crate::{News, Read, Scan, Settings, Show, bar, clean, dups, entry_name, folder_of, harmless, largest};
+use crate::{compared, is_set, part, percent, save_no_update_look, settings_file, summary, sys};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table};
+use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+use std::collections::HashSet;
 use std::io;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 /// More rows than anyone scrolls through; the search finds the others.
@@ -21,19 +24,34 @@ const MOST_ROWS: usize = 10_000;
 /// How often is looked whether something in the background is done.
 const TICK: Duration = Duration::from_millis(30);
 
+/// What is to be deleted once the person says yes.
+struct Ask {
+    ids: Vec<u32>,
+    for_good: bool,
+    /// how many of those chosen the system or the programs need
+    stay: usize,
+}
+
+/// The screen about the program.
+#[derive(Default)]
+struct About {
+    licence: bool,
+    /// the first line on the screen
+    top: u16,
+}
+
 #[derive(Default)]
 struct Tui {
     drives: Vec<Drive>,
     drives_rx: Option<mpsc::Receiver<Vec<Drive>>>,
     scan: Option<Scan>,
-    tree: Option<Tree>,
+    tree: Option<Arc<Tree>>,
     took: Duration,
     /// total and free bytes of the drive
     space: Option<(u64, u64)>,
     /// the folder that is shown
     dir: u32,
-    /// the largest files of all folders instead
-    by_file: bool,
+    show: Show,
     query: String,
     typing: bool,
     rows: Vec<u32>,
@@ -45,33 +63,46 @@ struct Tui {
     high: usize,
     note: String,
     bad: bool,
-    ask: Option<u32>,
+    /// the search for files with the same content, and what it found
+    search: Option<dups::Job>,
+    groups: Option<Vec<dups::Group>>,
+    /// for each row its group
+    group_of: Vec<usize>,
+    /// the duplicates to be deleted together
+    marked: HashSet<u32>,
+    dup_least: u64,
+    ask: Option<Ask>,
     job: Option<clean::Job>,
+    about: Option<About>,
+    no_update_look: bool,
+    /// a look for a newer version the person asked for
+    looking: Option<mpsc::Receiver<Result<Option<String>, String>>>,
+    install: bool,
     quit: bool,
     news: News,
     /// what was there before must be drawn anew
     stale: bool,
 }
 
-/// Gives back what became known about a newer version.
-pub fn run(path: Option<String>, by_file: bool, news: News) -> io::Result<News> {
+/// Gives back what became known about a newer version, and whether it is to be installed.
+pub fn run(path: Option<String>, show: Show, news: News, window: &Settings) -> io::Result<(News, bool)> {
     let mut term = ratatui::try_init()?;
-    let mut tui = Tui::new(path, by_file);
-    tui.news = news;
+    let mut tui = Tui::new(path, show);
+    (tui.news, tui.no_update_look, tui.dup_least) = (news, window.no_update_look, window.dup_least);
     let done = tui.go(&mut term);
     ratatui::restore();
     done
 }
 
 impl Tui {
-    fn new(path: Option<String>, by_file: bool) -> Tui {
-        let mut s = Tui { by_file, ..Default::default() };
+    fn new(path: Option<String>, show: Show) -> Tui {
+        let mut s = Tui { show, ..Default::default() };
         s.load_drives();
         s.scan = path.map(|p| Scan::start(p, None));
         s
     }
 
-    fn go(mut self, term: &mut DefaultTerminal) -> io::Result<News> {
+    fn go(mut self, term: &mut DefaultTerminal) -> io::Result<(News, bool)> {
         loop {
             if std::mem::take(&mut self.stale) {
                 term.clear()?;
@@ -79,11 +110,12 @@ impl Tui {
             term.draw(|f| self.draw(f))?;
             if self.quit && self.job.is_none() {
                 // millions of entries need not be put away one by one when the program ends anyway
-                let news = std::mem::take(&mut self.news);
+                let end = (std::mem::take(&mut self.news), self.install);
                 std::mem::forget(self);
-                return Ok(news);
+                return Ok(end);
             }
-            let busy = self.scan.is_some() || self.job.is_some() || self.drives_rx.is_some() || self.news.rx.is_some();
+            let reads = self.scan.is_some() || self.drives_rx.is_some() || self.search.is_some();
+            let busy = reads || self.job.is_some() || self.news.rx.is_some() || self.looking.is_some();
             if event::poll(if busy { TICK } else { Duration::from_secs(3600) })?
                 && let Event::Key(k) = event::read()?
                 && k.kind != KeyEventKind::Release
@@ -112,9 +144,28 @@ impl Tui {
         {
             self.scanned(s, r);
         }
-        if let Some(done) = self.job.as_ref().and_then(|j| j.rx.try_recv().ok()) {
-            self.job = None;
-            self.deleted(done);
+        if let Some(done) = self.job.as_ref().and_then(|j| j.rx.try_recv().ok())
+            && let Some(j) = self.job.take()
+        {
+            self.deleted(done, j.for_good);
+        }
+        if let Some(g) = self.search.as_ref().and_then(|d| d.rx.try_recv().ok()) {
+            (self.search, self.groups) = (None, Some(g));
+            // something may have been deleted while the search ran
+            self.changed();
+        }
+        if let Some(found) = self.looking.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.looking = None;
+            match found {
+                Ok(v) => {
+                    if v.is_none() {
+                        self.note =
+                            format!("Version {} {}", PROGRAM.version, t("ist die neueste.", "is the newest one."));
+                    }
+                    self.news.found = v;
+                }
+                Err(e) => self.warn(e),
+            }
         }
     }
 
@@ -124,14 +175,14 @@ impl Tui {
         match (r, s.into, &mut self.tree) {
             (Err(e), ..) => self.warn(format!("{}: {e}", s.path)),
             (Ok((new, _)), Some(id), Some(tree)) => {
-                tree.replace(id, new);
-                self.changed();
+                Arc::make_mut(tree).replace(id, new);
+                self.new_tree();
             }
             (Ok((new, _)), ..) => {
                 self.space = sys::space(&s.path).filter(|_| scan::is_drive(&s.path));
                 (self.dir, self.took, self.at, self.top) = (new.root, took, 0, 0);
-                self.tree = Some(new);
-                self.changed();
+                self.tree = Some(Arc::new(new));
+                self.new_tree();
                 let locked = self.drives.iter().any(|d| d.path == s.path && d.wants_admin());
                 if locked && !sys::is_admin() {
                     self.note = t(
@@ -144,24 +195,44 @@ impl Tui {
         }
     }
 
-    fn deleted(&mut self, done: Vec<clean::Done>) {
+    /// The groups belong to the tree before.
+    fn new_tree(&mut self) {
+        self.stop_search();
+        self.groups = None;
+        self.marked.clear();
+        self.changed();
+        if self.show == Show::Dups {
+            self.find_dups();
+        }
+    }
+
+    fn deleted(&mut self, done: Vec<clean::Done>, for_good: bool) {
         let Some(tree) = &mut self.tree else { return };
+        let tree = Arc::make_mut(tree);
+        let (mut gone, mut freed, mut bad) = (Vec::new(), 0, Vec::new());
         for d in done {
             if d.gone {
-                let freed = tree.node(d.id).alloc;
-                tree.remove(&[d.id]);
-                self.note = freed_note(1, freed, false);
+                freed += tree.node(d.id).alloc;
+                gone.push(d.id);
                 continue;
             }
             // some of the folder may be gone all the same
             if tree.node(d.id).is_dir() {
                 self.scan = Some(Scan::start(d.path.display().to_string(), Some(d.id)));
             }
-            self.note = format!("{}: {}", d.path.display(), d.error.unwrap_or_default());
-            self.bad = true;
+            bad.push(format!("{}: {}", d.path.display(), d.error.unwrap_or_default()));
         }
+        tree.remove(&gone);
         self.space = self.space.and(sys::space(&tree.path));
+        self.marked.clear();
         self.changed();
+        if !gone.is_empty() {
+            self.note = freed_note(gone.len() as u64, freed, for_good);
+        }
+        if let Some(first) = bad.first() {
+            let more = if bad.len() > 1 { format!("  (+{})", bad.len() - 1) } else { String::new() };
+            self.warn(format!("{first}{more}"));
+        }
     }
 
     // ---- lists
@@ -172,26 +243,79 @@ impl Tui {
         while tree.node(self.dir).is(GONE) && tree.node(self.dir).parent != NONE {
             self.dir = tree.node(self.dir).parent;
         }
-        if self.by_file {
-            let (ids, found, alloc) = largest(tree, &self.query, MOST_ROWS);
-            (self.rows, self.found) = (ids, (found, alloc));
-        } else {
-            self.rows = tree.kids(self.dir).to_vec();
+        match self.show {
+            Show::Folders => self.rows = tree.kids(self.dir).to_vec(),
+            Show::Files => {
+                let (ids, found, alloc) = largest(tree, &self.query, MOST_ROWS);
+                (self.rows, self.found) = (ids, (found, alloc));
+            }
+            Show::Dups => {
+                let groups = self.groups.get_or_insert_default();
+                for g in groups.iter_mut() {
+                    g.ids.retain(|&i| !tree.node(i).is(GONE));
+                }
+                groups.retain(|g| g.ids.len() > 1);
+                let all = groups.iter().enumerate().flat_map(|(at, g)| g.ids.iter().map(move |&i| (i, at)));
+                (self.rows, self.group_of) = all.take(MOST_ROWS).unzip();
+            }
         }
         self.at = self.at.min(self.rows.len().saturating_sub(1));
     }
 
     /// Shows a folder with one of its entries chosen.
     fn enter(&mut self, dir: u32, chosen: Option<u32>) {
-        (self.dir, self.by_file, self.typing, self.top) = (dir, false, false, 0);
+        (self.dir, self.show, self.typing, self.top) = (dir, Show::Folders, false, 0);
         self.query.clear();
         self.changed();
         self.at = chosen.and_then(|c| self.rows.iter().position(|&r| r == c)).unwrap_or(0);
     }
 
     fn search(&mut self, typing: bool) {
-        (self.by_file, self.typing, self.at, self.top) = (true, typing, 0, 0);
+        (self.show, self.typing, self.at, self.top) = (Show::Files, typing, 0, 0);
         self.changed();
+    }
+
+    /// Shows the duplicates, and looks for them if that has not happened yet.
+    fn show_dups(&mut self) {
+        (self.show, self.typing, self.at, self.top) = (Show::Dups, false, 0, 0);
+        if self.groups.is_none() && self.search.is_none() {
+            self.find_dups();
+        } else if self.search.is_none() {
+            self.changed();
+        } else {
+            self.rows.clear();
+        }
+    }
+
+    fn find_dups(&mut self) {
+        let Some(tree) = &self.tree else { return };
+        self.search = Some(dups::start(tree.clone(), self.dup_least, || {}));
+        (self.groups, self.at) = (None, 0);
+        self.rows.clear();
+    }
+
+    fn stop_search(&mut self) {
+        if let Some(d) = self.search.take() {
+            d.p.stop.store(true, Relaxed);
+        }
+    }
+
+    fn mark(&mut self) {
+        let Some(&id) = self.rows.get(self.at) else { return };
+        if !self.marked.remove(&id) {
+            self.marked.insert(id);
+        }
+        self.at = (self.at + 1).min(self.rows.len() - 1);
+    }
+
+    /// Marks all but the newest file of each group, or nothing if something is marked.
+    fn mark_spare(&mut self) {
+        let (Some(tree), Some(groups)) = (&self.tree, &self.groups) else { return };
+        if self.marked.is_empty() {
+            self.marked = groups.iter().flat_map(|g| g.all_but_newest(tree)).collect();
+        } else {
+            self.marked.clear();
+        }
     }
 
     fn len(&self) -> usize {
@@ -211,11 +335,15 @@ impl Tui {
         }
         self.note.clear();
         self.bad = false;
-        if let Some(id) = self.ask.take() {
-            if matches!(k.code, KeyCode::Enter | KeyCode::Char('j' | 'y')) {
-                self.delete(id);
+        if let Some(ask) = self.ask.take() {
+            // what cannot be undone wants more than the key that opens folders
+            if matches!(k.code, KeyCode::Char('j' | 'y')) || k.code == KeyCode::Enter && !ask.for_good {
+                self.delete(ask);
             }
             return;
+        }
+        if self.about.is_some() {
+            return self.key_about(k);
         }
         if let Some(s) = &self.scan {
             if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
@@ -227,6 +355,10 @@ impl Tui {
         if self.typing && self.type_in(k) {
             return;
         }
+        if let Some(j) = self.job.as_ref().filter(|_| k.code == KeyCode::Esc) {
+            return j.stop.store(true, Relaxed);
+        }
+        let dups = self.show == Show::Dups && self.tree.is_some();
         let page = self.high.max(1);
         let last = self.len().saturating_sub(1);
         match k.code {
@@ -241,15 +373,61 @@ impl Tui {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('/') if self.tree.is_some() => self.search(true),
             KeyCode::Char('f') | KeyCode::Tab if self.tree.is_some() => {
-                if self.by_file {
+                if self.show == Show::Files {
                     self.enter(self.dir, None)
                 } else {
                     self.search(false)
                 }
             }
-            KeyCode::Char('d') | KeyCode::Delete => self.ask_delete(),
+            KeyCode::Char('u') if dups => self.enter(self.dir, None),
+            KeyCode::Char('u') if self.tree.is_some() => self.show_dups(),
+            KeyCode::Char(' ') if dups => self.mark(),
+            KeyCode::Char('a') if dups => self.mark_spare(),
+            KeyCode::Char('D') => self.ask_delete(true),
+            KeyCode::Char('d') => self.ask_delete(false),
+            KeyCode::Delete => self.ask_delete(k.modifiers.contains(KeyModifiers::SHIFT)),
             KeyCode::Char('r') => self.read_again(),
+            KeyCode::Char('?') | KeyCode::F(1) => self.about = Some(About::default()),
             _ => {}
+        }
+    }
+
+    fn key_about(&mut self, k: KeyEvent) {
+        let Some(about) = &mut self.about else { return };
+        match k.code {
+            KeyCode::Up => about.top = about.top.saturating_sub(1),
+            KeyCode::Down => about.top += 1,
+            KeyCode::PageUp => about.top = about.top.saturating_sub(self.high as u16),
+            KeyCode::PageDown => about.top += self.high as u16,
+            KeyCode::Home => about.top = 0,
+            KeyCode::Char('l') => *about = About { licence: !about.licence, top: 0 },
+            KeyCode::Char('a' | ' ') => self.switch_look(&settings_file()),
+            KeyCode::Char('s') if self.looking.is_none() => {
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || tx.send(crate::look()));
+                self.looking = Some(rx);
+            }
+            KeyCode::Char('i') if self.news.found.is_some() => (self.install, self.quit) = (true, true),
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Esc | KeyCode::Left | KeyCode::Backspace | KeyCode::Enter | KeyCode::Char('?') | KeyCode::F(1) => {
+                if about.licence {
+                    *about = About::default();
+                } else {
+                    self.about = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn switch_look(&mut self, file: &std::path::Path) {
+        if is_set("SUDO_USER") {
+            // the file would belong to the administrator, in the folder of the person
+            return self.warn(t("Mit sudo lässt sich das nicht ändern.", "This cannot be changed with sudo."));
+        }
+        match save_no_update_look(file, !self.no_update_look) {
+            Ok(()) => self.no_update_look = !self.no_update_look,
+            Err(e) => self.warn(format!("{}: {e}", t("Einstellungen nicht gespeichert", "Settings not saved"))),
         }
     }
 
@@ -281,7 +459,7 @@ impl Tui {
         let Some(&id) = self.rows.get(self.at) else { return };
         if tree.node(id).is_dir() {
             self.enter(id, None);
-        } else if self.by_file {
+        } else if self.show != Show::Folders {
             // where it lies
             self.enter(tree.node(id).parent, Some(id));
         }
@@ -292,13 +470,18 @@ impl Tui {
             self.quit = escape;
             return;
         };
-        if self.by_file {
+        if self.show != Show::Folders {
+            if self.show == Show::Dups {
+                self.stop_search();
+            }
             self.enter(self.dir, None);
         } else if self.dir != tree.root {
             self.enter(tree.node(self.dir).parent, Some(self.dir));
         } else if self.job.is_none() {
             let from = tree.path.clone();
-            self.tree = None;
+            self.stop_search();
+            (self.tree, self.groups) = (None, None);
+            self.marked.clear();
             (self.at, self.top) = (self.drives.iter().position(|d| d.path == from).unwrap_or(0), 0);
             self.load_drives();
         }
@@ -307,22 +490,45 @@ impl Tui {
     fn read_again(&mut self) {
         let Some(tree) = &self.tree else { return self.load_drives() };
         if self.job.is_none() {
-            let into = Some(self.dir).filter(|&d| d != tree.root);
-            self.scan = Some(Scan::start(tree.path_of(self.dir).display().to_string(), into));
+            // duplicates lie in all folders
+            let dir = if self.show == Show::Dups { tree.root } else { self.dir };
+            let into = Some(dir).filter(|&d| d != tree.root);
+            self.scan = Some(Scan::start(tree.path_of(dir).display().to_string(), into));
         }
     }
 
-    fn ask_delete(&mut self) {
-        let (Some(tree), Some(&id), None) = (&self.tree, self.rows.get(self.at), &self.job) else { return };
-        match clean::protected(tree, id) {
-            Some(why) => self.warn(why),
-            None => self.ask = Some(id),
+    fn ask_delete(&mut self, for_good: bool) {
+        let (Some(tree), None) = (&self.tree, &self.job) else { return };
+        let mut ids: Vec<u32> = if self.show == Show::Dups && !self.marked.is_empty() {
+            self.marked.iter().copied().collect()
+        } else {
+            self.rows.get(self.at).copied().into_iter().collect()
+        };
+        let (all, mut why) = (ids.len(), None);
+        ids.retain(|&i| {
+            let needed = clean::protected(tree, i);
+            why = why.or(needed);
+            needed.is_none()
+        });
+        ids.sort_by_key(|&i| (std::cmp::Reverse(tree.node(i).alloc), i));
+        if !ids.is_empty() {
+            self.ask = Some(Ask { stay: all - ids.len(), ids, for_good });
+        } else if let Some(why) = why {
+            self.warn(why);
         }
     }
 
-    fn delete(&mut self, id: u32) {
+    fn delete(&mut self, ask: Ask) {
         let Some(tree) = &self.tree else { return };
-        self.job = Some(clean::start(vec![(id, tree.path_of(id))], false, || {}));
+        let list = ask.ids.into_iter().map(|i| (i, tree.path_of(i))).collect();
+        self.job = Some(clean::start(list, ask.for_good, || {}));
+    }
+
+    /// Groups of which no file would be left.
+    fn lost(&self, ask: &Ask) -> usize {
+        let going: HashSet<u32> = ask.ids.iter().copied().collect();
+        let groups = self.groups.iter().flatten().filter(|_| self.show == Show::Dups);
+        groups.filter(|g| g.ids.iter().all(|i| going.contains(i))).count()
     }
 
     // ---- drawing
@@ -334,7 +540,7 @@ impl Tui {
             let right = Line::from(right).right_aligned();
             if left.width() + right.width() <= room { right } else { Line::default() }
         };
-        let (head, foot) = (self.head(), self.foot());
+        let (head, foot) = (self.head(), self.foot(room));
         let (sum, place) = (beside(&head, self.sum()), beside(&foot, self.place()));
         let frame = Block::bordered()
             .border_type(BorderType::Rounded)
@@ -349,6 +555,16 @@ impl Tui {
         if let Some(s) = self.scan.as_ref().filter(|s| s.into.is_none()) {
             return progress(f, inner, s);
         }
+        if let Some(about) = &mut self.about {
+            self.high = inner.height as usize;
+            let lines = about_lines(about.licence, self.no_update_look, self.looking.is_some(), &self.news, &self.note);
+            // words that move to the next row can make it a little more
+            let width = inner.width.max(1) as usize;
+            let rows: usize = lines.iter().map(|l| l.width().div_ceil(width).max(1)).sum();
+            about.top = about.top.min((rows + 1).saturating_sub(self.high) as u16);
+            let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+            return f.render_widget(text.scroll((about.top, 0)), inner);
+        }
         let [info, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
         f.render_widget(self.info(info.width as usize), info);
         self.high = body.height as usize;
@@ -356,11 +572,12 @@ impl Tui {
         self.top = self.top.min(self.at).max((self.at + 1).saturating_sub(self.high.max(1)));
         let shown = self.top..(self.top + self.high).min(self.len());
         match &self.tree {
+            Some(tree) if self.show == Show::Dups => self.dup_rows(f, body, tree, shown),
             Some(tree) => self.entries(f, body, tree, shown),
             None => self.drive_rows(f, body, shown),
         }
-        if let (Some(tree), Some(id)) = (&self.tree, self.ask) {
-            question(f, tree, id);
+        if let (Some(tree), Some(ask)) = (&self.tree, &self.ask) {
+            question(f, tree, ask, self.lost(ask));
         }
     }
 
@@ -370,7 +587,9 @@ impl Tui {
         if let Some(v) = &self.news.found {
             l.push_span(format!("Update {v} ").yellow().bold().not_dim());
         }
-        if let Some(p) = path.filter(|_| !self.by_file && self.scan.as_ref().is_none_or(|s| s.into.is_some())) {
+        if let Some(p) =
+            path.filter(|_| self.show == Show::Folders && self.scan.as_ref().is_none_or(|s| s.into.is_some()))
+        {
             l.push_span(format!("{p} ").bold().not_dim());
         }
         l
@@ -385,34 +604,71 @@ impl Tui {
 
     /// Which row of how many.
     fn place(&self) -> String {
-        if self.len() == 0 {
+        if self.len() == 0 || self.about.is_some() {
             String::new()
         } else {
             format!(" {}/{} ", count(self.at as u64 + 1), count(self.len() as u64))
         }
     }
 
-    fn foot(&self) -> Line<'static> {
-        let keys: &[(&str, &str)] = if self.ask.is_some() {
-            &[]
+    /// The keys. What people need least, with the highest number, gives way first when not all fit.
+    fn foot(&self, room: usize) -> Line<'static> {
+        let list = |show, name| if self.show == show { t("Ordner", "folders") } else { name };
+        let (bin, good) = (t("Papierkorb", "recycle bin"), t("löschen", "delete"));
+        let mut keys: Vec<(&str, &str, u8)> = if self.ask.is_some() {
+            vec![]
         } else if self.scan.is_some() {
-            &[("Esc", t("abbrechen", "stop"))]
+            vec![("Esc", t("abbrechen", "stop"), 0)]
+        } else if self.about.is_some() {
+            let install = self.news.found.is_some().then_some(("i", t("installieren", "install"), 0));
+            let mut keys = vec![
+                ("a", t("Suche an/aus", "look on/off"), 0),
+                ("s", t("jetzt suchen", "look now"), 0),
+                ("l", t("Lizenztext", "licence text"), 1),
+                ("Esc", t("zurück", "back"), 0),
+            ];
+            keys.splice(2..2, install);
+            keys
         } else if self.typing {
-            &[("Enter", t("fertig", "done")), ("*?", t("Platzhalter", "wildcards"))]
+            vec![("Enter", t("fertig", "done"), 0), ("*?", t("Platzhalter", "wildcards"), 0)]
         } else if self.tree.is_none() {
-            &[("↑↓", t("wählen", "choose")), ("Enter", t("einlesen", "read")), ("q", t("Ende", "quit"))]
-        } else {
-            &[
-                ("↑↓←→", t("bewegen", "move")),
-                ("/", t("suchen", "search")),
-                ("f", if self.by_file { t("Ordner", "folders") } else { t("Dateien", "files") }),
-                ("r", t("neu", "again")),
-                (t("Entf", "Del"), t("Papierkorb", "recycle bin")),
-                ("q", t("Ende", "quit")),
+            vec![
+                ("↑↓", t("wählen", "choose"), 0),
+                ("Enter", t("einlesen", "read"), 0),
+                ("?", t("Über", "about"), 0),
+                ("q", t("Ende", "quit"), 0),
             ]
+        } else {
+            let mut keys = vec![
+                ("↑↓←→", t("bewegen", "move"), 9),
+                ("/", t("suchen", "search"), 3),
+                ("f", list(Show::Files, t("Dateien", "files")), 2),
+                ("u", list(Show::Dups, t("Duplikate", "duplicates")), 2),
+                ("r", t("neu", "again"), 8),
+                (t("Entf", "Del"), bin, 0),
+                (t("⇧Entf", "⇧Del"), good, 5),
+                ("?", t("Über", "about"), 4),
+                ("q", t("Ende", "quit"), 0),
+            ];
+            if self.show == Show::Dups {
+                let marks = [
+                    (t("Leer", "Space"), t("markieren", "mark"), 1),
+                    ("a", t("alle bis auf die neueste", "all but the newest"), 1),
+                ];
+                keys.splice(1..3, marks);
+            }
+            keys
         };
+        let width = |keys: &[(&str, &str, u8)]| {
+            keys.iter().map(|k| k.0.chars().count() + k.1.chars().count() + 3).sum::<usize>()
+        };
+        while width(&keys) > room
+            && let Some(least) = keys.iter().map(|k| k.2).max().filter(|&k| k > 0)
+        {
+            keys.retain(|k| k.2 != least);
+        }
         let mut l = Line::default();
-        for (key, what) in keys {
+        for (key, what, _) in keys {
             l.push_span(format!(" {key}").cyan().not_dim());
             l.push_span(format!(" {what} ").not_dim());
         }
@@ -421,8 +677,14 @@ impl Tui {
 
     /// The line above the list: a message, the search, or how full the drive is.
     fn info(&self, width: usize) -> Line<'static> {
-        if self.job.is_some() {
-            return t("Kommt in den Papierkorb …", "Goes into the recycle bin …").yellow().into();
+        if let Some(j) = &self.job {
+            let what = if j.for_good {
+                t("Wird gelöscht …", "Being deleted …")
+            } else {
+                t("Kommt in den Papierkorb …", "Goes into the recycle bin …")
+            };
+            let how_far = format!("  {}/{}  Esc {}", j.at.load(Relaxed), j.count, t("bricht ab", "stops"));
+            return Line::from(vec![what.yellow(), if j.count > 1 { how_far.dim() } else { "".into() }]);
         }
         if let Some(s) = &self.scan {
             return format!("{} {}", t("Wird neu eingelesen:", "Reading again:"), s.so_far()).yellow().into();
@@ -434,7 +696,10 @@ impl Tui {
         if self.tree.is_none() {
             return t("Welches Laufwerk?", "Which drive?").bold().into();
         }
-        if self.by_file {
+        if self.show == Show::Dups {
+            return self.info_dups(width);
+        }
+        if self.show == Show::Files {
             let what = if self.query.is_empty() && !self.typing {
                 t("Größte Dateien", "Largest files").bold()
             } else {
@@ -452,12 +717,79 @@ impl Tui {
         l
     }
 
-    fn entries(&self, f: &mut Frame, area: Rect, tree: &Tree, shown: std::ops::Range<usize>) {
+    fn info_dups(&self, width: usize) -> Line<'static> {
+        if let Some(d) = &self.search {
+            let done = part(d.p.read.load(Relaxed), d.p.total.load(Relaxed)).min(1.0);
+            let text = format!("  {}  Esc {}", compared(&d.p), t("bricht ab", "stops"));
+            let mut l = Line::from(bar_spans(done, width.saturating_sub(text.chars().count()).min(40), Color::Cyan));
+            l.push_span(text.dim());
+            return l;
+        }
+        if let Some(tree) = self.tree.as_ref().filter(|_| !self.marked.is_empty()) {
+            let sum = self.marked.iter().map(|&i| tree.node(i).alloc).sum();
+            let marked = count(self.marked.len() as u64);
+            return format!("{marked} {} · {}", t("markiert", "marked"), bytes(sum)).yellow().bold().into();
+        }
+        let spare = self.groups.iter().flatten().map(|g| g.spare()).sum();
+        let text = format!("   {} {}", bytes(spare), t("lassen sich sparen", "can be saved"));
+        let least = format!("   {} {}", t("Dateien ab", "files from"), bytes(self.dup_least));
+        Line::from(vec![t("Gleicher Inhalt", "Same content").bold(), text.into(), least.dim()])
+    }
+
+    /// Files that are the same stand together, held by a bracket.
+    fn dup_rows(&self, f: &mut Frame, area: Rect, tree: &Tree, shown: std::ops::Range<usize>) {
         if self.rows.is_empty() {
-            let text = if self.by_file { t("Nichts gefunden", "Nothing found") } else { t("Leer", "Empty") };
+            let text = if self.search.is_some() { "…" } else { t("Keine Duplikate gefunden", "No duplicates found") };
             return f.render_widget(text.dim(), area);
         }
-        let whole = tree.node(if self.by_file { tree.root } else { self.dir }).alloc;
+        let group = |i: usize| self.group_of.get(i);
+        let wide = area.width >= 76;
+        let rows = shown.map(|i| {
+            let id = self.rows[i];
+            let n = tree.node(id);
+            let (first, last) = (i == 0 || group(i - 1) != group(i), group(i + 1) != group(i));
+            let bracket = if first {
+                "┌"
+            } else if last {
+                "└"
+            } else {
+                "│"
+            };
+            let same = group(i).filter(|_| first).and_then(|&g| self.groups.as_ref()?.get(g));
+            let marked = self.marked.contains(&id);
+            let name = harmless(&tree.name(id));
+            let name =
+                vec![if marked { name.yellow() } else { name.into() }, format!("  {}", folder_of(tree, id)).dim()];
+            Row::new([
+                mark(i == self.at),
+                bracket.dim().into(),
+                Cell::from(if marked { "[x]".yellow() } else { "[ ]".dim() }),
+                Line::from(name).into(),
+                right(same.map_or(String::new(), |g| format!("{} ×", g.ids.len()))),
+                right(bytes(n.size)),
+                right(date(n.mtime)).dim(),
+            ])
+            .style(chosen(i == self.at))
+        });
+        let widths = [
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Fill(1),
+            Constraint::Length(5),
+            Constraint::Length(9),
+            Constraint::Length(if wide { 10 } else { 0 }),
+        ];
+        f.render_widget(Table::new(rows, widths), area);
+    }
+
+    fn entries(&self, f: &mut Frame, area: Rect, tree: &Tree, shown: std::ops::Range<usize>) {
+        let by_file = self.show == Show::Files;
+        if self.rows.is_empty() {
+            let text = if by_file { t("Nichts gefunden", "Nothing found") } else { t("Leer", "Empty") };
+            return f.render_widget(text.dim(), area);
+        }
+        let whole = tree.node(if by_file { tree.root } else { self.dir }).alloc;
         let wide = area.width >= 76;
         let bar_width = if wide { 24 } else { 10 };
         let rows = shown.map(|i| {
@@ -472,7 +804,7 @@ impl Tui {
                 name.into()
             };
             let mut name = Line::from(name);
-            if self.by_file {
+            if by_file {
                 name.push_span(format!("  {}", folder_of(tree, id)).dim());
             }
             let below = if n.is_dir() { files(n.files as u64) } else { String::new() };
@@ -486,7 +818,7 @@ impl Tui {
             ])
             .style(chosen(i == self.at))
         });
-        let below = if wide && !self.by_file { 18 } else { 0 };
+        let below = if wide && !by_file { 18 } else { 0 };
         let widths = [
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -567,21 +899,88 @@ fn progress(f: &mut Frame, area: Rect, s: &Scan) {
     f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), middle);
 }
 
-fn question(f: &mut Frame, tree: &Tree, id: u32) {
-    let n = tree.node(id);
-    let mut size = bytes(n.alloc);
-    if n.is_dir() {
-        size += &format!(" · {}", files(n.files as u64));
+fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str) -> Vec<Line<'static>> {
+    if licence {
+        return PROGRAM.licence.lines().map(|l| Line::from(l.to_string())).collect();
     }
-    let keys = vec!["Enter".cyan(), t(" ja   ", " yes   ").into(), "Esc".cyan(), t(" nein", " no").into()];
-    let folder = tree.path_of(tree.node(id).parent).display().to_string();
-    let text = vec![
-        Line::from(entry_name(tree, id).bold()),
-        Line::from(harmless(&folder).dim()),
-        Line::from(size),
+    let (repo, version) = (PROGRAM.repo, PROGRAM.version);
+    let say = PROGRAM.translate;
+    let field = |what: &'static str, text: String| Line::from(vec![format!("{:<16}", say(what)).dim(), text.into()]);
+    let state = if looking {
+        Line::from(format!("{} …", say("Looking for updates")).yellow())
+    } else if !note.is_empty() {
+        harmless(note).into()
+    } else if let Some(v) = &news.found {
+        Line::from(say("Version {} is here").replace("{}", v).yellow().bold())
+    } else {
+        Line::default()
+    };
+    let by_variable = t(" (PLATZWART_NO_UPDATE_CHECK ist gesetzt)", " (PLATZWART_NO_UPDATE_CHECK is set)");
+    let by_variable = if is_set("PLATZWART_NO_UPDATE_CHECK") { by_variable } else { "" };
+    vec![
+        Line::from(vec![PROGRAM.name.cyan().bold(), format!("  Version {version}").into()]),
+        say(PROGRAM.about).into(),
         Line::default(),
-        Line::from(keys),
-    ];
+        Line::from(vec![
+            if off { "[ ] ".into() } else { "[x] ".cyan() },
+            say("Look for updates at start (every 6 hours at most)").into(),
+            by_variable.dim(),
+        ]),
+        state,
+        Line::default(),
+        field("Made by", "DcBexter".into()),
+        field("Source code", repo.into()),
+        field("Report a bug", format!("{repo}/issues")),
+        field("Libraries", format!("{repo}/releases/download/v{version}/{}", PROGRAM.licences)),
+        field("Licence", "MIT, Open Source".into()),
+        Line::default(),
+        say("Everyone may use, change and pass on the program free of charge. There is no warranty.").into(),
+    ]
+}
+
+/// Of a long path the end says more than the beginning.
+fn end_of(path: String, most: usize) -> String {
+    let long = path.chars().count();
+    if long <= most { path } else { format!("…{}", path.chars().skip(long + 1 - most).collect::<String>()) }
+}
+
+/// `lost`: of so many groups of duplicates nothing would be left.
+fn question(f: &mut Frame, tree: &Tree, ask: &Ask, lost: usize) {
+    let (mut size, mut n) = (0, 0);
+    for &i in &ask.ids {
+        let x = tree.node(i);
+        (size, n) = (size + x.alloc, n + if x.is_dir() { x.files as u64 } else { 1 });
+    }
+    let mut text = Vec::new();
+    for &i in ask.ids.iter().take(3) {
+        text.push(Line::from(entry_name(tree, i).bold()));
+        text.push(Line::from(end_of(harmless(&tree.path_of(tree.node(i).parent).display().to_string()), 66)).dim());
+    }
+    if ask.ids.len() > 3 {
+        text.push(format!("… {} {}", t("und weitere:", "and more:"), count(ask.ids.len() as u64 - 3)).into());
+    }
+    text.push(format!("{} · {}", bytes(size), files(n)).into());
+    if ask.stay > 0 {
+        let stay = t("Bleiben stehen, weil das System sie braucht:", "Stay because the system needs them:");
+        text.push(Line::from(format!("{stay} {}", ask.stay).yellow()));
+    }
+    if lost > 0 {
+        let none = t("Gruppen, von denen keine Datei übrig bleibt:", "Groups of which no file is left:");
+        text.push(Line::from(format!("{none} {lost}").red().bold()));
+    }
+    if ask.for_good {
+        text.push(t("Das lässt sich nicht rückgängig machen.", "This cannot be undone.").red().into());
+    } else {
+        text.push(t("Umschalt+Entf löscht endgültig.", "Shift+Del deletes for good.").dim().into());
+    }
+    text.push(Line::default());
+    let yes = if ask.for_good { t("j", "y") } else { "Enter" };
+    text.push(vec![yes.cyan(), t(" ja   ", " yes   ").into(), "Esc".cyan(), t(" nein", " no").into()].into());
+    let title = if ask.for_good {
+        t(" Endgültig löschen? ", " Delete for good? ")
+    } else {
+        t(" In den Papierkorb? ", " Into the recycle bin? ")
+    };
     let all = f.area();
     let (width, high) = (all.width.min(70), (text.len() as u16 + 4).min(all.height));
     let area = Rect { x: (all.width - width) / 2, y: (all.height - high) / 2, width, height: high };
@@ -589,7 +988,7 @@ fn question(f: &mut Frame, tree: &Tree, id: u32) {
         .border_type(BorderType::Rounded)
         .border_style(Style::new().red())
         .padding(Padding::uniform(1))
-        .title(t(" In den Papierkorb? ", " Into the recycle bin? ").bold());
+        .title(title.bold());
     f.render_widget(Clear, area);
     f.render_widget(Paragraph::new(text).block(frame), area);
 }
@@ -612,7 +1011,7 @@ mod tests {
     }
 
     fn settle(s: &mut Tui) {
-        while s.scan.is_some() || s.job.is_some() {
+        while s.scan.is_some() || s.job.is_some() || s.search.is_some() {
             std::thread::sleep(Duration::from_millis(5));
             s.collect();
         }
@@ -626,7 +1025,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("bilder").join("tief")).unwrap();
         std::fs::write(dir.join("bilder").join("tief").join("urlaub.jpg"), vec![1; 90_000]).unwrap();
         std::fs::write(dir.join("notiz.txt"), vec![1; 9_000]).unwrap();
-        let mut s = Tui::new(Some(sys::tidy(dir.to_str().unwrap())), false);
+        let mut s = Tui::new(Some(sys::tidy(dir.to_str().unwrap())), Show::Folders);
         assert!(picture(&mut s).contains("abbrechen"));
         settle(&mut s);
         let p = picture(&mut s);
@@ -647,7 +1046,7 @@ mod tests {
         let p = picture(&mut s);
         assert!(!s.quit && p.contains("/no") && p.contains("▸ notiz.txt") && !p.contains("urlaub"), "{p}");
         press(&mut s, &[KeyCode::Enter, KeyCode::Enter]);
-        assert!(!s.by_file && s.at == 1);
+        assert!(s.show == Show::Folders && s.at == 1);
 
         // only a clear yes deletes
         press(&mut s, &[KeyCode::Delete]);
@@ -678,9 +1077,9 @@ mod tests {
 
     #[test]
     fn fits_into_any_window() {
-        let mut s = Tui { tree: Some(crate::tree::tests::sample()), ..Default::default() };
+        let mut s = Tui { tree: Some(Arc::new(crate::tree::tests::sample())), ..Default::default() };
         s.changed();
-        s.ask = Some(1);
+        s.ask = Some(Ask { ids: vec![1, 2, 3, 4], for_good: true, stay: 1 });
         for (w, h) in [(1, 1), (3, 2), (12, 4), (40, 8), (300, 90)] {
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             term.draw(|f| s.draw(f)).unwrap();
@@ -688,6 +1087,105 @@ mod tests {
             s.scan = Some(scan);
             term.draw(|f| s.draw(f)).unwrap();
             s.scan.take().unwrap().p.stop.store(true, Relaxed);
+            s.about = Some(About { licence: w == 12, top: 500 });
+            term.draw(|f| s.draw(f)).unwrap();
+            s.about = None;
         }
+    }
+
+    #[test]
+    fn duplicates_and_deleting_for_good() {
+        let dir = std::env::temp_dir().join(format!("platzwart-tui-dups-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("alt")).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(90_000);
+        for (name, what) in [("alt/a.jpg", 1), ("neu.jpg", 1), ("alt/b.jpg", 1), ("x.bin", 2), ("y.bin", 2), ("z", 3)] {
+            std::fs::write(dir.join(name), vec![what; 9_000 * what as usize]).unwrap();
+            if name.starts_with("alt") {
+                std::fs::File::options().write(true).open(dir.join(name)).unwrap().set_modified(old).unwrap();
+            }
+        }
+        let mut s = Tui::new(Some(sys::tidy(dir.to_str().unwrap())), Show::Dups);
+        settle(&mut s);
+        let p = picture(&mut s);
+        assert!(p.contains("3 ×") && p.contains("2 ×") && p.contains("1/5") && !p.contains(" z "), "{p}");
+
+        // all copies of a file: that is said, and Enter is not enough
+        while s.rows.get(s.at).is_some_and(|_| s.marked.len() < 5) {
+            press(&mut s, &[KeyCode::Char(' ')]);
+        }
+        press(&mut s, &[KeyCode::Char('D')]);
+        let p = picture(&mut s);
+        assert!(p.contains("Endgültig löschen?") && p.contains("keine Datei übrig bleibt: 2"), "{p}");
+        press(&mut s, &[KeyCode::Enter]);
+        assert!(s.job.is_none() && s.ask.is_none() && s.marked.len() == 5);
+
+        // the newest of each stays
+        press(&mut s, &[KeyCode::Char('a'), KeyCode::Char('a')]);
+        assert!(s.marked.len() == 3 && picture(&mut s).contains("3 markiert"));
+        s.key(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT));
+        assert!(!picture(&mut s).contains("übrig bleibt"));
+        press(&mut s, &[KeyCode::Char('j')]);
+        settle(&mut s);
+        let p = picture(&mut s);
+        assert!(p.contains("(3) gelöscht") && p.contains("Keine Duplikate"), "{p}");
+        let there = |name: &str| dir.join(name).exists();
+        assert!(there("neu.jpg") && there("z") && !there("alt/a.jpg") && !there("alt/b.jpg"));
+        assert!(there("x.bin") != there("y.bin"));
+
+        // reading again looks again, and back leads to the folders
+        std::fs::copy(dir.join("neu.jpg"), dir.join("kopie.jpg")).unwrap();
+        press(&mut s, &[KeyCode::Char('r')]);
+        settle(&mut s);
+        assert!(picture(&mut s).contains("kopie.jpg") && s.rows.len() == 2);
+        press(&mut s, &[KeyCode::Esc]);
+        assert!(s.show == Show::Folders && picture(&mut s).contains("alt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn about_and_the_switch_for_updates() {
+        let dir = std::env::temp_dir().join(format!("platzwart-tui-about-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, r#"{"language":"de","no_update_look":false,"dup_least":7,"spaeter":[1]}"#).unwrap();
+        let mut s = Tui::default();
+        press(&mut s, &[KeyCode::Char('?')]);
+        let p = picture(&mut s);
+        for text in [PROGRAM.version, "[x] Beim Start nach Updates suchen", "DcBexter", "/issues", "MIT, Open Source"] {
+            assert!(p.contains(text), "{text}\n{p}");
+        }
+        s.switch_look(&file);
+        assert!(picture(&mut s).contains("[ ] Beim Start"));
+        // what else is set there stays, also what this version does not know
+        let all: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(all, serde_json::json!({"language":"de","no_update_look":true,"dup_least":7,"spaeter":[1]}));
+
+        press(&mut s, &[KeyCode::Char('l')]);
+        assert!(picture(&mut s).contains("MIT License"));
+        // nothing to install yet
+        press(&mut s, &[KeyCode::Char('i'), KeyCode::Esc]);
+        assert!(!s.install && picture(&mut s).contains("[ ] Beim Start"));
+        s.news.found = Some("99.0.0".into());
+        assert!(picture(&mut s).contains("Version 99.0.0 ist da"));
+        press(&mut s, &[KeyCode::Char('i')]);
+        assert!(s.install && s.quit);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn long_paths_show_their_end() {
+        assert_eq!((end_of("abc".into(), 3), end_of("abcd".into(), 3)), ("abc".into(), "…cd".into()));
+    }
+
+    #[test]
+    fn keys_give_way_in_a_narrow_window() {
+        let s = Tui { tree: Some(Arc::new(crate::tree::tests::sample())), ..Default::default() };
+        let foot = |room| s.foot(room);
+        assert!(foot(200).to_string().contains("bewegen") && foot(200).to_string().contains("⇧Entf"));
+        let narrow = foot(78);
+        assert!(
+            narrow.width() <= 78
+                && ["Duplikate", "Über", "Papierkorb", "Ende"].iter().all(|k| narrow.to_string().contains(k))
+        );
     }
 }

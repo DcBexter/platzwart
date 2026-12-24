@@ -962,8 +962,7 @@ impl App {
         let (Some(tree), Some(groups)) = (&self.tree, &self.groups) else { return };
         self.sel.clear();
         for g in groups {
-            let keep = g.ids.iter().copied().max_by_key(|&i| (tree.node(i).mtime, std::cmp::Reverse(i)));
-            self.sel.extend(g.ids.iter().filter(|&&i| Some(i) != keep));
+            self.sel.extend(g.all_but_newest(tree));
         }
         self.cur = self.sel.first().copied().unwrap_or(NONE);
         self.anchor = self.cur;
