@@ -64,18 +64,6 @@ pub fn german() -> bool {
     unsafe { [GetUserDefaultUILanguage(), GetUserDefaultLangID()].iter().any(|l| l & 0x3FF == 7) }
 }
 
-/// Segoe comes with Windows: text, bold text and signs.
-pub fn font(family: &str) -> Option<Vec<u8>> {
-    let dir =
-        std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into())).join("Fonts");
-    let files: &[&str] = match family {
-        "text" => &["segoeui.ttf"],
-        "bold" => &["seguisb.ttf", "segoeuib.ttf"],
-        _ => &["SegoeIcons.ttf", "segmdl2.ttf"],
-    };
-    files.iter().find_map(|f| std::fs::read(dir.join(f)).ok())
-}
-
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }

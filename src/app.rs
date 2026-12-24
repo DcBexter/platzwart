@@ -7,8 +7,8 @@ use crate::tree::{DIR, GONE, NONE, Tree};
 use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
 use eframe::egui::{self, Color32, Key, Modifiers};
-use egui_app_update::Event;
 use rayon::prelude::*;
+use rust_bausteine::update::Event;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
@@ -37,7 +37,7 @@ pub struct Settings {
     /// the same as `update.off`, for the terminal and for versions before 0.4.0
     pub no_update_look: bool,
     #[serde(flatten)]
-    pub update: egui_app_update::Settings,
+    pub update: rust_bausteine::update::Settings,
     pub dup_least: u64,
 }
 
@@ -197,7 +197,7 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// a dialog that has just appeared takes the keyboard
     pub fresh_dialog: bool,
-    pub update: egui_app_update::Updater,
+    pub update: rust_bausteine::update::Updater,
     pub note: String,
     export: Option<mpsc::Receiver<Result<PathBuf, String>>>,
     pub acts: Vec<Act>,
@@ -260,7 +260,7 @@ impl App {
             job: None,
             dialog: None,
             fresh_dialog: false,
-            update: egui_app_update::Updater::new(update::PROGRAM),
+            update: rust_bausteine::update::Updater::new(update::PROGRAM),
             note: String::new(),
             export: None,
             acts: Vec::new(),
@@ -268,7 +268,7 @@ impl App {
             shot: shot.map(|file| Shot {
                 file,
                 frames: 0,
-                delete: show.as_deref() == Some("delete"),
+                delete: show.iter().any(|show| show.contains("delete")),
                 done: Default::default(),
             }),
             widths: Default::default(),
@@ -279,21 +279,28 @@ impl App {
         if let Some(p) = path {
             app.begin(ctx, p);
         }
-        match show.as_deref() {
-            Some("about") => app.update.open_about(),
-            Some("update") => {
-                app.set.update.found = "9.9.9".into();
-                app.set.update.notes =
-                    "## Neu in 9.9.9\n- **Suche:** findet jetzt auch Ordner\n- Behebt kleine Fehler".into();
-                app.update.open_newer();
+        // several at once: `light,about`
+        for show in show.iter().flat_map(|show| show.split(',')) {
+            match show {
+                "about" => app.update.open_about(),
+                "update" => {
+                    app.set.update.found = "9.9.9".into();
+                    app.set.update.notes =
+                        "## Neu in 9.9.9\n- **Suche:** findet jetzt auch Ordner\n- Behebt kleine Fehler".into();
+                    app.update.open_newer();
+                }
+                "files" => app.tab = Tab::Files,
+                "dups" => app.tab = Tab::Dups,
+                "dark" => {
+                    app.set.theme = "dark".into();
+                    app.apply(ctx);
+                }
+                "light" => {
+                    app.set.theme = "light".into();
+                    app.apply(ctx);
+                }
+                _ => {}
             }
-            Some("files") => app.tab = Tab::Files,
-            Some("dups") => app.tab = Tab::Dups,
-            Some("light") => {
-                app.set.theme = "light".into();
-                app.apply(ctx);
-            }
-            _ => {}
         }
         app
     }
@@ -971,8 +978,10 @@ impl App {
             .filter(|_| self.set.free && self.tiles.root == tree.root && scan::is_drive(&tree.path))
             .map_or(0, |s| s.1);
         let (back, frame) = if dark {
+            // look: the map
             (Color32::from_gray(20), Color32::from_rgb(52, 55, 62))
         } else {
+            // look: the map
             (Color32::from_gray(236), Color32::from_rgb(206, 211, 219))
         };
         let look = treemap::Look {
@@ -1082,7 +1091,7 @@ mod tests {
             std::fs::write(dir.join(f), vec![7; n]).unwrap();
         }
         let ctx = egui::Context::default();
-        look::set_up(&ctx);
+        rust_bausteine::look::set_up(&ctx, rust_bausteine::look::Density::Normal);
         let mut app = App::new(&ctx, Some(dir.display().to_string()), Some("unused.png".into()), None);
         app.set.dup_least = 1;
         // a picture is not wanted here, only that nothing is saved

@@ -144,20 +144,6 @@ pub fn german() -> bool {
     set.is_some_and(|v| v.starts_with("de"))
 }
 
-/// The font of the desktop, and the signs the program brings along.
-pub fn font(family: &str) -> Option<Vec<u8>> {
-    let wanted = match family {
-        "text" => "sans-serif:fontformat=TrueType:variable=false",
-        "bold" => "sans-serif:bold:fontformat=TrueType:variable=false",
-        _ => return Some(include_bytes!("../packaging/symbole.ttf").to_vec()),
-    };
-    let out = Command::new("fc-match").args(["-f", "%{file}", wanted]).output().ok()?;
-    let file = Path::new(std::ffi::OsStr::from_bytes(&out.stdout));
-    // a collection holds several fonts, and the first may be the wrong one
-    file.extension().filter(|e| e.eq_ignore_ascii_case("ttf"))?;
-    std::fs::read(file).ok()
-}
-
 pub fn is_admin() -> bool {
     // SAFETY: takes nothing and only returns a number
     unsafe { libc::geteuid() == 0 }
