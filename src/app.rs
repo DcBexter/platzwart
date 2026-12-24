@@ -361,8 +361,8 @@ impl App {
     fn begin(&mut self, ctx: &egui::Context, path: String) {
         let path = sys::tidy(&path);
         let ask = sys::CAN_ELEVATE && !self.admin && self.set.ask_admin && scan::is_drive(&path);
-        let table = ask && self.drive_of(&path).is_some_and(|d| d.has_table());
-        if table && sys::start_as_admin(Some(&path)) {
+        let ask = ask && self.drive_of(&path).is_some_and(|d| d.wants_admin());
+        if ask && sys::start_as_admin(Some(&path)) {
             return ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.start_scan(ctx, path, None);
@@ -371,10 +371,10 @@ impl App {
     fn start_scan(&mut self, ctx: &egui::Context, path: String, into: Option<u32>) {
         self.stop_scan();
         let p = Arc::new(Progress::default());
-        let (q, from, table) = (p.clone(), path.clone(), self.admin && into.is_none());
+        let (q, from, admin) = (p.clone(), path.clone(), self.admin && into.is_none());
         let rx = background(ctx, move || {
             let since = Instant::now();
-            let r = scan::scan(&from, table, &q);
+            let r = scan::scan(&from, admin, &q);
             (r, since.elapsed())
         });
         self.note.clear();

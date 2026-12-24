@@ -26,7 +26,7 @@ Platzwart ist in Rust geschrieben und nutzt alle Kerne des Prozessors. Gemessen 
 
 Beim erneuten Einlesen war Platzwart damit schneller als WizTree, WinDirStat, TreeSize Free und SpaceSniffer: [zum Vergleich](BENCHMARKS.md).
 
-- **Dateitabelle statt Ordner:** Mit Administratorrechten liest das Programm bei NTFS-Laufwerken direkt die Dateitabelle. Wie lange das dauert, hängt von der Größe der Tabelle ab. In den Zahlen oben ist es nicht enthalten.
+- **Der passende Weg für jedes Laufwerk:** Mit Administratorrechten liest das Programm ganze NTFS-Laufwerke auf NVMe-SSDs und Festplatten direkt aus der Dateitabelle. Andere SSDs liest es Ordner für Ordner, das war in unseren Messungen schneller. Festplatten haben wir nicht gemessen.
 - **Suchen ohne Warten:** Ein Name ist unter 2,4 Millionen Dateien in etwa einer Hundertstelsekunde gefunden.
 - **Immer bedienbar:** Das Fenster reagiert auch, während Duplikate gesucht oder Dateien gelöscht werden.
 
@@ -43,7 +43,7 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 
 ## So geht’s
 
-1. Laufwerk oder Ordner wählen. Bei ganzen Laufwerken fragt Windows nach Administratorrechten: Damit liest das Programm die Dateitabelle direkt.
+1. Laufwerk oder Ordner wählen. Bei ganzen NTFS-Laufwerken fragt Windows nach Administratorrechten: Damit findet das Programm auch, was in gesperrten Ordnern liegt.
 2. In der Liste oder auf der Kachelkarte nachsehen, was viel Platz belegt. Jede Kachel ist eine Datei, ihre Größe der belegte Platz, ihre Farbe der Dateityp.
 3. Was Sie nicht mehr brauchen, anklicken und mit **Papierkorb** (Entf) oder **Löschen** (Umschalt+Entf) entfernen. Das lässt sich unten im Fenster abbrechen, was schon gelöscht ist, bleibt gelöscht.
 
@@ -68,7 +68,7 @@ platzwart-cli update        # neueste Version installieren
 ```
 
 - Wird die Ausgabe umgeleitet, kommt immer die Liste, ohne Farben und Balken.
-- Die Dateitabelle liest es in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann es nicht.
+- Gesperrte Ordner liest es in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann es nicht.
 - Duplikate, Kachelkarte und endgültiges Löschen gibt es nur im Fenster.
 - Gibt es eine neue Version, sagt es Bescheid. Ein Update erneuert immer beide Programme, wenn sie im selben Ordner liegen, egal von welchem es ausgeht.
 
