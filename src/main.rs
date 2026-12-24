@@ -53,10 +53,38 @@ fn measure(path: &str, file: &str) -> std::io::Result<()> {
     std::fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(text.as_bytes())
 }
 
+/// Whether `platzwart` on Linux means the program for the terminal. In Windows the setup sees to that, see `launcher.rs`.
+#[cfg(not(windows))]
+fn is_for_terminal(args: &[String], terminal: bool, desktop: bool) -> bool {
+    const WINDOW: [&str; 5] = ["--window", "--scan", "--screenshot", "--show", "--measure"];
+    let for_window = args.iter().any(|a| WINDOW.contains(&&**a));
+    !for_window && (terminal || !desktop || args.iter().any(|a| a.starts_with('-')))
+}
+
+/// Goes on as the program beside this one that is for the terminal. Comes back only when there is none.
+#[cfg(not(windows))]
+fn become_terminal_program() {
+    use std::os::unix::process::CommandExt;
+    if let Ok(exe) = std::env::current_exe() {
+        let _ =
+            std::process::Command::new(exe.with_file_name("platzwart-cli")).args(std::env::args_os().skip(1)).exec();
+    }
+}
+
 fn main() -> eframe::Result {
     #[cfg(windows)]
     sys::only_system_libraries();
-    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()).collect();
+    let mut args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()).collect();
+    #[cfg(not(windows))]
+    {
+        use std::io::{IsTerminal, stderr, stdin, stdout};
+        let terminal = stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
+        let desktop = ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+        if is_for_terminal(&args, terminal, desktop) {
+            become_terminal_program();
+        }
+    }
+    args.retain(|a| a != "--window");
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     if let (Some(path), Some(file)) = (after("--measure"), after("--to")) {
         let ok = measure(&path, &file).is_ok();
@@ -105,4 +133,21 @@ fn main() -> eframe::Result {
             .show();
     }
     run
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    #[test]
+    fn terminal_or_window() {
+        let ask = |s: &str, terminal, desktop| {
+            super::is_for_terminal(&s.split_whitespace().map(str::to_string).collect::<Vec<_>>(), terminal, desktop)
+        };
+        // typed, over SSH, in a script
+        assert!(
+            ask("", true, true) && ask("/home", true, true) && ask("/home", false, false) && ask("-l /", false, true)
+        );
+        // from the menu or the file manager, or asked for
+        assert!(!ask("", false, true) && !ask("/home", false, true) && !ask("--window /home", true, true));
+        assert!(!ask("--scan /usr --screenshot a.png", true, false));
+    }
 }
