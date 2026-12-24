@@ -24,7 +24,9 @@ Platzwart ist in Rust geschrieben und nutzt alle Kerne des Prozessors. Gemessen 
 | 620.000 Dateien, 930 GB | 2,2 s | 0,3 s |
 | 3,1 Millionen Dateien, 700 GB | 17 s | 4 bis 9 s |
 
-- **Dateitabelle statt Ordner:** Mit Administratorrechten liest das Programm bei NTFS-Laufwerken direkt die Dateitabelle. Das ist der schnellste Weg und in den Zahlen oben noch nicht enthalten.
+Beim erneuten Einlesen war Platzwart damit schneller als WizTree, WinDirStat, TreeSize Free und SpaceSniffer: [zum Vergleich](BENCHMARKS.md).
+
+- **Dateitabelle statt Ordner:** Mit Administratorrechten liest das Programm bei NTFS-Laufwerken direkt die Dateitabelle. Wie lange das dauert, hängt von der Größe der Tabelle ab. In den Zahlen oben ist es nicht enthalten.
 - **Suchen ohne Warten:** Ein Name ist unter 2,4 Millionen Dateien in etwa einer Hundertstelsekunde gefunden.
 - **Immer bedienbar:** Das Fenster reagiert auch, während Duplikate gesucht oder Dateien gelöscht werden.
 
