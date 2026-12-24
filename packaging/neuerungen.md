@@ -1,7 +1,9 @@
-## Neu in 0.5.0
+## Neu in 0.5.1
 
-- **Einheitliches Aussehen:** Farben, Knöpfe, Symbole und Abstände sind jetzt in allen Fenstern gleich, hell wie dunkel.
+- **Installation:** Beim ersten Mal lässt sich der Ordner wählen. Danach bleibt es bei diesem Ordner.
+- **Hinweis auf neue Versionen:** Gibt es eine neue Version, öffnet sich nach dem Start einmal ein Fenster dazu.
 
-## New in 0.5.0
+## New in 0.5.1
 
-- **Consistent look:** Colours, buttons, signs and spacing are now the same in all windows, in light and dark mode.
+- **Installation:** The first time you can choose the folder. After that it stays the same.
+- **Notice about new versions:** When there is a new version, a window about it opens once after the start.
