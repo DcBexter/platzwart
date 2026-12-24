@@ -37,7 +37,7 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 - **Ubuntu ab 22.04, Debian ab 12:** [Platzwart-Linux-amd64.deb](../../releases/latest/download/Platzwart-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Platzwart-Linux-amd64.deb` installieren.
 - **Fedora, openSUSE:** [Platzwart-Linux-x86_64.rpm](../../releases/latest/download/Platzwart-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Platzwart-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Platzwart-Linux-x86_64.rpm`.
 - **Nur fürs Windows-Terminal:** [platzwart-cli.exe](../../releases/latest/download/platzwart-cli.exe) herunterladen und dort starten.
-- **Anderes Linux:** [Platzwart-Linux-x86_64.tar.gz](../../releases/latest/download/Platzwart-Linux-x86_64.tar.gz) entpacken und `bin/platzwart` starten.
+- **Anderes Linux:** [Platzwart-Linux-x86_64.tar.gz](../../releases/latest/download/Platzwart-Linux-x86_64.tar.gz) entpacken und `bin/platzwart --window` starten.
 
 ## So geht’s
 
@@ -58,7 +58,7 @@ platzwart update        # neueste Version installieren
 ```
 
 - Nach dem Installieren ein neues Terminal öffnen. Wer von 0.5.1 oder früher kommt, führt einmal `Platzwart-Setup.exe` aus, ein Update allein richtet den Befehl nicht ein.
-- In Linux heißt der Befehl `platzwart-cli`, dort öffnet `platzwart` das Fenster.
+- Aus einem Linux-Terminal öffnet `platzwart --window` das Fenster.
 - Wird die Ausgabe umgeleitet, kommt immer die Liste, ohne Farben und Balken.
 - Gesperrte Ordner liest sie in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann sie nicht.
 - Duplikate, Kachelkarte und endgültiges Löschen gibt es nur im Fenster.

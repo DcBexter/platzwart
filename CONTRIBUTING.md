@@ -3,7 +3,7 @@
 Gebraucht werden [Rust](https://rustup.rs) (die Version steht in `rust-toolchain.toml`) und unter Windows die C++-Build-Tools von Visual Studio.
 
 ```
-cargo run            # starten
+cargo run -- --window   # starten
 cargo run --bin platzwart-cli   # im Terminal
 cargo test           # Tests
 cargo fmt

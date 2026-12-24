@@ -20,7 +20,8 @@ const WINDOW: Program = Program {
     in_archive: "bin/platzwart",
     packaged: "/usr/bin/platzwart",
     companions: &[("platzwart-cli.exe", "bin/platzwart-cli")],
-    start_args: &[],
+    // on Linux it would otherwise go on in the terminal it may have been started from
+    start_args: &["--window"],
     terminal: false,
     special: || None,
     translate,
