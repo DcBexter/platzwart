@@ -54,6 +54,7 @@ platzwart               # Laufwerk wählen
 platzwart D:\Fotos      # Ordner gleich einlesen
 platzwart -l D:\Fotos   # nur eine kurze Liste ausgeben
 platzwart -lf -n 50 D:\ # die 50 größten Dateien
+platzwart -d D:\Fotos   # doppelte Dateien finden
 platzwart update        # neueste Version installieren
 ```
 
@@ -61,7 +62,10 @@ platzwart update        # neueste Version installieren
 - Aus einem Linux-Terminal öffnet `platzwart --window` das Fenster.
 - Wird die Ausgabe umgeleitet, kommt immer die Liste, ohne Farben und Balken.
 - Gesperrte Ordner liest sie in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann sie nicht.
-- Duplikate, Kachelkarte und endgültiges Löschen gibt es nur im Fenster.
+- **Duplikate** zeigt die Taste `u`. `a` markiert alle bis auf die neueste Datei, die Leertaste einzelne.
+- **Löschen:** Entf verschiebt in den Papierkorb, Umschalt+Entf löscht endgültig. Beides fragt vorher nach. Kommt die Umschalttaste im Terminal nicht an, geht auch ein großes `D`.
+- **Über** öffnet die Taste `?`. Dort lässt sich auch die Suche nach Updates abschalten, sofort suchen und installieren.
+- Die Kachelkarte gibt es nur im Fenster.
 - Gibt es eine neue Version, sagt sie Bescheid. Ein Update erneuert immer beide Programme, wenn sie im selben Ordner liegen, egal von welchem es ausgeht.
 
 ## Gut zu wissen
@@ -69,7 +73,7 @@ platzwart update        # neueste Version installieren
 - **Dateien** listet die größten Dateien auf und sucht nach Namen, auch mit `*` und `?`.
 - **Duplikate** vergleicht den Inhalt, nicht nur Name und Größe.
 - Systemordner und ganze Laufwerke lassen sich nicht aus Versehen löschen.
-- **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über** abschalten, das gilt auch für `platzwart-cli`. Ohne Fenster geht es mit der Umgebungsvariable `PLATZWART_NO_UPDATE_CHECK=1`.
+- **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über** abschalten, im Terminal mit der Taste `?`. Der Schalter gilt für beide. Außerdem geht es mit der Umgebungsvariable `PLATZWART_NO_UPDATE_CHECK=1`.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove platzwart`, in Fedora mit `sudo dnf remove platzwart`, sonst die Programmdatei löschen. Die Einstellungen bleiben erhalten, sie liegen in `%APPDATA%\Platzwart`, unter Linux in `~/.config/platzwart`.
 
 ## Einblicke
