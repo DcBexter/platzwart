@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   version:
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@d54904a5d99201927f7b0b8875806986c79cb382
 
   # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
   test:
@@ -27,7 +27,7 @@ jobs:
   pakete:
     needs: version
     if: needs.version.outputs.bauen == 'true'
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@d54904a5d99201927f7b0b8875806986c79cb382
     with:
       name: Platzwart
       programm: platzwart
@@ -40,7 +40,7 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@d54904a5d99201927f7b0b8875806986c79cb382
     with:
       name: Platzwart
       tag: ${{ needs.version.outputs.tag }}

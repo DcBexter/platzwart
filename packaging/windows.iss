@@ -4,6 +4,8 @@
 #define Id "7C0E4B52-93D6-4F1A-A8B7-2E65D10F9C34"
 #define Name "Platzwart"
 #define Programm "platzwart"
+; das Setup davor lief nicht im 64-Bit-Modus, so bleibt es bei einem Deinstallationsprogramm
+#define Modus32
 
 #include "..\.gemeinsam\installer\basis.iss"
 
