@@ -11,8 +11,6 @@
 <p align="center"><b>Zeigt in Sekunden, welche Dateien und Ordner am meisten Platz belegen</b><br>
 Für Windows und Linux, auf Deutsch und Englisch, kostenlos und ohne Anmeldung</p>
 
-<p align="center"><img src="packaging/bildschirm.png" alt="Ordnerliste und Kachelkarte eines Laufwerks" width="800"></p>
-
 Platzwart liest ein Laufwerk ein und zeigt als Liste und als Karte, was darauf wie viel Platz belegt. Was davon weg kann, entscheiden Sie: Das Programm löscht nichts von selbst und verwendet keine KI.
 
 ## Außerordentlich schnell
@@ -81,6 +79,15 @@ platzwart-cli update        # neueste Version installieren
 - Systemordner und ganze Laufwerke lassen sich nicht aus Versehen löschen.
 - **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über** abschalten, das gilt auch für `platzwart-cli`. Ohne Fenster geht es mit der Umgebungsvariable `PLATZWART_NO_UPDATE_CHECK=1`.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove platzwart`, in Fedora mit `sudo dnf remove platzwart`, sonst die Programmdatei löschen. Die Einstellungen bleiben erhalten, sie liegen in `%APPDATA%\Platzwart`, unter Linux in `~/.config/platzwart`.
+
+## Einblicke
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="packaging/bildschirm.png" alt="Ordnerliste, Dateitypen und bunte Kachelkarte eines Ordners mit 85 GB"><br><b>Kachelkarte</b><br>Große Brocken fallen sofort auf, auch wenn sie tief in Unterordnern stecken.</td>
+<td width="50%" align="center"><img src="packaging/duplikate.png" alt="Gefundene Duplikate in Gruppen, alle bis auf die neueste Datei sind markiert"><br><b>Duplikate</b><br>Zeigt, was doppelt da ist und wie viel Platz es zurückbringt. Ein Klick markiert alles bis auf die neueste Datei.</td>
+</tr>
+</table>
 
 ---
 

@@ -54,7 +54,7 @@ pub fn tidy(path: &str) -> String {
 
 /// Where the settings of this program lie.
 pub fn settings_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Platzwart")
+    rust_bausteine::settings::folder("Platzwart", "platzwart").unwrap_or_default()
 }
 
 pub fn german() -> bool {

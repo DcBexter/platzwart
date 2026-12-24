@@ -1,12 +1,17 @@
-# Tag v*: testen, Pakete bauen, Installation ausprobieren, GitHub-Release veröffentlichen.
-# Von Hand gestartet: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
+# Nur auf Zuruf: gh workflow run release.yml -f veroeffentlichen=true
+# Testet, baut Pakete, probiert die Installation aus und veröffentlicht alles, was sich seit der letzten Version auf main
+# gesammelt hat. Die Nummer ergibt sich aus den Titeln der PRs, siehe AGENTS.md.
+# Ohne „veroeffentlichen“: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
 # Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was Platzwart eigen ist.
 name: Release
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      veroeffentlichen:
+        description: Neue Version veröffentlichen
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,7 +21,9 @@ concurrency:
 
 jobs:
   version:
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@83a850dd3178a643d11cce13c0116996c7c9a208 # v0.4.2
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    with:
+      veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
   # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
   test:
@@ -27,8 +34,9 @@ jobs:
   pakete:
     needs: version
     if: needs.version.outputs.bauen == 'true'
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@83a850dd3178a643d11cce13c0116996c7c9a208 # v0.4.2
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
     with:
+      version: ${{ needs.version.outputs.version }}
       name: Platzwart
       programm: platzwart
       dateien: target/release/platzwart-cli usr/bin
@@ -40,7 +48,18 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@83a850dd3178a643d11cce13c0116996c7c9a208 # v0.4.2
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
     with:
       name: Platzwart
+      tag: ${{ needs.version.outputs.tag }}
+
+  # die Texte aus neuerungen kommen nach NEUERUNGEN.md
+  aufraeumen:
+    needs: [version, release]
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    with:
       tag: ${{ needs.version.outputs.tag }}

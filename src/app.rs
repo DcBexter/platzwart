@@ -8,6 +8,7 @@ use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
 use eframe::egui::{self, Color32, Key, Modifiers};
 use rayon::prelude::*;
+use rust_bausteine::settings::{self, Problem};
 use rust_bausteine::update::Event;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
@@ -224,12 +225,13 @@ pub fn icon_image() -> egui::ColorImage {
 
 impl App {
     pub fn new(ctx: &egui::Context, path: Option<String>, shot: Option<PathBuf>, show: Option<String>) -> App {
-        let set: Settings = match &shot {
+        let (set, problem) = match &shot {
             // pictures look the same everywhere
-            Some(_) => Settings { no_update_look: true, ask_admin: false, ..Default::default() },
-            None => {
-                std::fs::read(settings_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-            }
+            Some(_) => (Settings { no_update_look: true, ask_admin: false, ..Default::default() }, None),
+            None => match settings::load::<Settings>(&settings_file()) {
+                Ok(found) => (found.unwrap_or_default(), None),
+                Err(problem) => (Settings::default(), Some(problem)),
+            },
         };
         let mut app = App {
             set,
@@ -274,6 +276,26 @@ impl App {
             widths: Default::default(),
         };
         app.apply(ctx);
+        if let Some(problem) = problem {
+            let text = match problem {
+                Problem::Damaged { kept } => format!(
+                    "{}\n{}",
+                    t(
+                        "Sie waren beschädigt. Die alte Datei liegt jetzt hier:",
+                        "They were damaged. The old file is now here:"
+                    ),
+                    kept.display()
+                ),
+                Problem::Unreadable(e) => format!(
+                    "{}\n{e}",
+                    t(
+                        "Bis zum nächsten Start gelten die Standardwerte, Änderungen werden nicht gespeichert.",
+                        "The defaults apply until the next start, changes are not saved."
+                    )
+                ),
+            };
+            app.tell(t("Einstellungen nicht geladen", "Settings not loaded"), text, true);
+        }
         app.set.update.off = app.set.no_update_look;
         app.update.start(ctx, &app.set.update);
         if let Some(p) = path {
@@ -320,16 +342,12 @@ impl App {
         self.tiles.stale = true;
     }
 
-    pub fn save(&self) {
+    pub fn save(&mut self) {
         if self.shot.is_some() {
             return;
         }
-        let file = settings_file();
-        let _ = std::fs::create_dir_all(file.parent().unwrap_or(&file));
-        // by way of a second file, so that there is never half of one
-        let new = file.with_extension("neu");
-        if serde_json::to_vec_pretty(&self.set).is_ok_and(|b| std::fs::write(&new, b).is_ok()) {
-            let _ = std::fs::rename(new, file);
+        if let Err(e) = settings::save(&settings_file(), &self.set) {
+            self.note = format!("{}: {e}", t("Einstellungen nicht gespeichert", "Settings not saved"));
         }
     }
 

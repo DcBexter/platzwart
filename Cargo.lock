@@ -181,6 +181,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-settings"
+version = "0.0.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.4#13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1105,8 +1115,8 @@ dependencies = [
 
 [[package]]
 name = "egui-app-update"
-version = "0.4.2"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.2#83a850dd3178a643d11cce13c0116996c7c9a208"
+version = "0.0.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.4#13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d"
 dependencies = [
  "egui",
  "egui-look",
@@ -1119,8 +1129,8 @@ dependencies = [
 
 [[package]]
 name = "egui-look"
-version = "0.4.2"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.2#83a850dd3178a643d11cce13c0116996c7c9a208"
+version = "0.0.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.4#13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -3026,7 +3036,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platzwart"
-version = "0.6.0"
+version = "0.0.0"
 dependencies = [
  "blake3",
  "chrono",
@@ -3402,9 +3412,10 @@ dependencies = [
 
 [[package]]
 name = "rust-bausteine"
-version = "0.4.2"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.2#83a850dd3178a643d11cce13c0116996c7c9a208"
+version = "0.0.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.4#13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d"
 dependencies = [
+ "app-settings",
  "egui-app-update",
  "egui-look",
 ]

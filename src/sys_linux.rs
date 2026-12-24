@@ -135,8 +135,7 @@ pub fn tidy(path: &str) -> String {
 
 /// Where the settings of this program lie.
 pub fn settings_dir() -> PathBuf {
-    let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    own.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")).join("platzwart")
+    rust_bausteine::settings::folder("Platzwart", "platzwart").unwrap_or_default()
 }
 
 pub fn german() -> bool {
