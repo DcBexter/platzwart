@@ -166,6 +166,8 @@ pub struct App {
     /// total and free bytes of the drive
     pub space: Option<(u64, u64)>,
     pub scan: Option<scan::Job>,
+    /// folders of the tree that are read again after this scan
+    again: Vec<u32>,
     pub tab: Tab,
     pub sel: BTreeSet<u32>,
     pub cur: u32,
@@ -232,6 +234,7 @@ impl App {
             took: Duration::ZERO,
             space: None,
             scan: None,
+            again: Vec::new(),
             tab: Tab::Folders,
             sel: BTreeSet::new(),
             cur: NONE,
@@ -372,17 +375,25 @@ impl App {
         if ask && sys::start_as_admin(Some(&path)) {
             return ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.note.clear();
         self.start_scan(ctx, path, None);
+    }
+
+    /// Reads these folders of the tree again, one after the other.
+    fn read_again(&mut self, ctx: &egui::Context, mut ids: Vec<u32>) {
+        let (Some(tree), Some(id)) = (&self.tree, ids.pop()) else { return };
+        self.start_scan(ctx, tree.path_of(id).display().to_string(), Some(id));
+        self.again = ids;
     }
 
     fn start_scan(&mut self, ctx: &egui::Context, path: String, into: Option<u32>) {
         self.stop_scan();
-        self.note.clear();
         let ctx = ctx.clone();
         self.scan = Some(scan::start(path, into, move || ctx.request_repaint()));
     }
 
     fn stop_scan(&mut self) {
+        self.again.clear();
         if let Some(s) = self.scan.take() {
             s.p.stop.store(true, Relaxed);
         }
@@ -407,6 +418,8 @@ impl App {
 
     fn scanned(&mut self, ctx: &egui::Context, s: scan::Job, (r, took): scan::Read) {
         match (r, s.into) {
+            // that a folder could not be deleted says more than that it cannot be read either
+            (Err(_), Some(_)) if self.dialog.is_some() => {}
             (Err(e), _) => {
                 let title = format!("{} {}", s.path, t("lässt sich nicht lesen", "cannot be read"));
                 self.tell(&title, e, true);
@@ -436,6 +449,8 @@ impl App {
                 }
             }
         }
+        let again = std::mem::take(&mut self.again);
+        self.read_again(ctx, again);
     }
 
     /// The tree is a different one now: everything made from it is made again.
@@ -587,8 +602,9 @@ impl App {
             return;
         }
         let (mut list, mut stays) = (Vec::new(), Vec::new());
+        let protected = clean::protected(&tree);
         for i in self.chosen() {
-            match clean::protected(&tree, i) {
+            match protected(i) {
                 Some(why) => stays.push((tree.path_of(i).display().to_string(), why)),
                 None => list.push(i),
             }
@@ -611,7 +627,8 @@ impl App {
         let Some(tree) = &self.tree else { return };
         let list = list.into_iter().map(|i| (i, tree.path_of(i))).collect();
         let ctx = ctx.clone();
-        self.job = Some(clean::start(list, for_good, move || ctx.request_repaint()));
+        self.job =
+            Some(clean::start(tree.path.clone(), tree.real.clone(), list, for_good, move || ctx.request_repaint()));
     }
 
     fn deleted(&mut self, ctx: &egui::Context, done: Vec<clean::Done>, for_good: bool) {
@@ -621,17 +638,20 @@ impl App {
         let ids: HashSet<u32> = done.iter().map(|d| d.id).collect();
         let below = self.rows.iter().map(|r| r.0).skip_while(|&i| i != self.cur);
         let next = below.into_iter().find(|&i| !tree.up(i).any(|a| ids.contains(&a)));
-        let (mut gone, mut freed, mut bad, mut again) = (Vec::new(), 0, Vec::new(), None);
+        let (mut gone, mut freed, mut bad, mut again) = (Vec::new(), 0, Vec::new(), Vec::new());
         for d in done {
             if d.gone {
                 freed += tree.node(d.id).alloc;
                 gone.push(d.id);
             } else {
                 bad.push(format!("{}: {}", d.path.display(), d.error.unwrap_or_default()));
-                if tree.node(d.id).is_dir() {
-                    again = Some((d.id, d.path));
-                }
+                again.extend(Some(d.id).filter(|&id| !d.whole && tree.node(id).is_dir()));
             }
+        }
+        if gone.contains(&tree.root) {
+            // nothing is left to show
+            self.one(ctx, Act::Home);
+            return self.tell(t("Fertig", "Done"), freed_note(1, freed, for_good), false);
         }
         tree.remove(&gone);
         self.sel.clear();
@@ -642,10 +662,8 @@ impl App {
         if !gone.is_empty() {
             self.note = freed_note(gone.len() as u64, freed, for_good);
         }
-        // some of the folder may be gone all the same
-        if let Some((id, path)) = again {
-            self.start_scan(ctx, path.display().to_string(), Some(id));
-        }
+        // some of these folders may be empty by now
+        self.read_again(ctx, again);
         if !bad.is_empty() {
             if sys::CAN_ELEVATE && !self.admin {
                 bad.push(
@@ -902,8 +920,8 @@ impl App {
         if id == tree.root {
             return self.begin(ctx, tree.path.clone());
         }
-        let path = tree.path_of(id).display().to_string();
-        self.start_scan(ctx, path, Some(id));
+        self.note.clear();
+        self.read_again(ctx, vec![id]);
     }
 
     fn restart_as_admin(&self, ctx: &egui::Context) {
@@ -1147,7 +1165,13 @@ mod tests {
         app.acts.push(Act::Pick(weg, Modifiers::NONE));
         frame(&mut app, vec![]);
         frame(&mut app, key(Key::Delete, Modifiers::SHIFT));
-        assert!(matches!(&app.dialog, Some(Dialog::Delete { list, for_good: true, .. }) if list.len() == 1));
+        let asks =
+            |app: &App| matches!(&app.dialog, Some(Dialog::Delete { list, for_good: true, .. }) if list.len() == 1);
+        assert!(asks(&app));
+        // a folder that cannot be read again does not take the question away
+        let failed = scan::start("gibt es nicht".into(), Some(weg), || {});
+        app.scanned(&ctx, failed, (Err("x".into()), Duration::ZERO));
+        assert!(asks(&app));
         frame(&mut app, vec![]);
         // Enter on the fresh dialog means no
         frame(&mut app, key(Key::Enter, Modifiers::NONE));
@@ -1175,6 +1199,41 @@ mod tests {
         assert!(app.tree.is_some() && app.scan.is_none() && app.job.as_ref().unwrap().stop.load(Relaxed));
         tx.send(Vec::new()).unwrap();
         until(&mut app, &|a| a.job.is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
+        // of several folders something is left: each of them is read again, the others stay as they are
+        for name in ["halb", "auch", "offen"] {
+            std::fs::create_dir_all(dir.join(name).join("tief")).unwrap();
+        }
+        app.acts.push(Act::Rescan);
+        until(&mut app, &|a| a.scan.is_none() && a.tree.as_ref().unwrap().node(0).dirs == 6);
+        let find = |app: &App, name: &str| {
+            let tree = app.tree.as_ref().unwrap();
+            tree.kids(0).iter().copied().find(|&k| tree.name(k) == name).unwrap()
+        };
+        let [half, too, open] = ["halb", "auch", "offen"].map(|name| find(&app, name));
+        app.open.insert(open);
+        let left = |id, name: &str| clean::Done {
+            id,
+            path: dir.join(name),
+            error: Some("x".into()),
+            whole: false,
+            gone: false,
+        };
+        for name in ["halb", "auch"] {
+            std::fs::remove_dir(dir.join(name).join("tief")).unwrap();
+        }
+        app.deleted(&ctx, vec![left(half, "halb"), left(too, "auch")], true);
+        app.note = "frei".into();
+        until(&mut app, &|a| a.scan.is_none());
+        let tree = app.tree.clone().unwrap();
+        assert_eq!([half, too, open].map(|id| tree.node(id).dirs), [0, 0, 1]);
+        assert!(tree.node(0).dirs == 4 && app.note == "frei" && app.open.contains(&open) && find(&app, "auch") == too);
+        // nothing of it was deleted, so there is nothing to read again
+        app.deleted(&ctx, vec![clean::Done { whole: true, ..left(half, "halb") }], false);
+        assert!(matches!(&app.dialog, Some(Dialog::Text { bad: true, .. })) && app.scan.is_none());
+        app.dialog = None;
+        // the folder that was read itself
+        app.delete(&ctx, vec![0], true);
+        until(&mut app, &|a| a.job.is_none());
+        assert!(!dir.exists() && app.tree.is_none() && matches!(app.dialog, Some(Dialog::Text { bad: false, .. })));
     }
 }

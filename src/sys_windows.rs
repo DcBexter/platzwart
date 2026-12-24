@@ -234,6 +234,8 @@ mod tests {
     #[test]
     fn the_system_drive_is_there() {
         let all = drives();
+        // deleting asks whether the path that was read is still what `tidy` makes of it
+        assert!(all.iter().all(|d| tidy(&d.path) == d.path));
         let c = all.iter().find(|d| std::env::var("SystemDrive").is_ok_and(|s| d.path.starts_with(&s))).unwrap();
         assert!(c.local && c.total > c.free && !c.system.is_empty());
     }
@@ -250,6 +252,10 @@ mod tests {
         assert_eq!([tidy("c:"), tidy(" \"D:/a b/\" "), tidy("d:\\")], ["C:\\", "D:\\a b", "D:\\"]);
         let windows = std::env::var("SystemRoot").unwrap();
         assert!(tidy(&format!(r"{windows}\System32\..")).eq_ignore_ascii_case(&windows));
+        for path in [windows + r"\System32\..", r"\\nas\daten\".into(), r"C:\gibt es nicht\".into()] {
+            let once = tidy(&path);
+            assert_eq!(tidy(&once), once);
+        }
     }
 
     #[test]

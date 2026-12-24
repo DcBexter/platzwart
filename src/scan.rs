@@ -95,6 +95,16 @@ fn by_table(admin: bool, drive: bool, nvme: bool, spins: bool) -> bool {
 /// `admin`: whether the program has administrator rights and the whole of `path` is wanted.
 pub fn scan(path: &str, admin: bool, p: &Progress) -> Result<(Tree, Way), String> {
     #[cfg(windows)]
+    crate::walk::unlock();
+    // before reading: a folder exchanged meanwhile must not look as if it had always led there
+    let real = std::fs::canonicalize(path).ok();
+    let (mut tree, way) = read(path, admin, p)?;
+    tree.real = real;
+    Ok((tree, way))
+}
+
+fn read(path: &str, admin: bool, p: &Progress) -> Result<(Tree, Way), String> {
+    #[cfg(windows)]
     if by_table(admin, is_drive(path), crate::walk::nvme(path), crate::walk::spinning(path)) {
         match crate::mft::scan(path.as_bytes()[0] as char, p) {
             Ok(t) if believable(t.node(t.root).alloc, crate::sys::space(path)) => return Ok((t, Way::Table)),

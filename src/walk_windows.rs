@@ -149,7 +149,7 @@ fn volume_of(path: &str) -> (bool, bool, u64) {
 
 /// Lets the program list folders that are locked even for administrators, as programs for backups do. Without
 /// administrator rights nothing changes.
-fn unlock() {
+pub fn unlock() {
     let mut token = std::ptr::null_mut();
     let mut p = TOKEN_PRIVILEGES {
         PrivilegeCount: 1,
@@ -194,7 +194,6 @@ thread_local! {
 }
 
 pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
-    unlock();
     let open = OpenOptions::new()
         .access_mode(FILE_LIST_DIRECTORY | SYNCHRONIZE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)

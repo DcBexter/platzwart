@@ -209,20 +209,21 @@ impl Tui {
     fn deleted(&mut self, done: Vec<clean::Done>, for_good: bool) {
         let Some(tree) = &mut self.tree else { return };
         let tree = Arc::make_mut(tree);
-        let (mut gone, mut freed, mut bad) = (Vec::new(), 0, Vec::new());
+        let (mut gone, mut freed, mut bad, mut again) = (Vec::new(), 0, Vec::new(), None);
         for d in done {
             if d.gone {
                 freed += tree.node(d.id).alloc;
                 gone.push(d.id);
                 continue;
             }
-            // some of the folder may be gone all the same
-            if tree.node(d.id).is_dir() {
-                self.scan = Some(scan::start(d.path.display().to_string(), Some(d.id), || {}));
+            if !d.whole && tree.node(d.id).is_dir() {
+                // only files can be deleted together, of folders there is just this one
+                again = Some(d.id);
             }
             bad.push(format!("{}: {}", d.path.display(), d.error.unwrap_or_default()));
         }
         tree.remove(&gone);
+        self.scan = again.map(|id| scan::start(tree.path_of(id).display().to_string(), Some(id), || {}));
         self.space = self.space.and(sys::space(&tree.path));
         self.marked.clear();
         self.changed();
@@ -493,7 +494,10 @@ impl Tui {
             // duplicates lie in all folders
             let dir = if self.show == Show::Dups { tree.root } else { self.dir };
             let into = Some(dir).filter(|&d| d != tree.root);
-            self.scan = Some(scan::start(tree.path_of(dir).display().to_string(), into, || {}));
+            let path = tree.path_of(dir).display().to_string();
+            // what was read first may be a link by now, and what must stay is only recognized without links
+            let path = if into.is_none() { sys::tidy(&path) } else { path };
+            self.scan = Some(scan::start(path, into, || {}));
         }
     }
 
@@ -505,11 +509,13 @@ impl Tui {
             self.rows.get(self.at).copied().into_iter().collect()
         };
         let (all, mut why) = (ids.len(), None);
+        let protected = clean::protected(tree);
         ids.retain(|&i| {
-            let needed = clean::protected(tree, i);
+            let needed = protected(i);
             why = why.or(needed);
             needed.is_none()
         });
+        drop(protected);
         ids.sort_by_key(|&i| (std::cmp::Reverse(tree.node(i).alloc), i));
         if !ids.is_empty() {
             self.ask = Some(Ask { stay: all - ids.len(), ids, for_good });
@@ -521,7 +527,7 @@ impl Tui {
     fn delete(&mut self, ask: Ask) {
         let Some(tree) = &self.tree else { return };
         let list = ask.ids.into_iter().map(|i| (i, tree.path_of(i))).collect();
-        self.job = Some(clean::start(list, ask.for_good, || {}));
+        self.job = Some(clean::start(tree.path.clone(), tree.real.clone(), list, ask.for_good, || {}));
     }
 
     /// Groups of which no file would be left.
@@ -1139,6 +1145,30 @@ mod tests {
         assert!(picture(&mut s).contains("kopie.jpg") && s.rows.len() == 2);
         press(&mut s, &[KeyCode::Esc]);
         assert!(s.show == Show::Folders && picture(&mut s).contains("alt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Someone moved the folder and left a link in its place: once it is read again, deleting works.
+    #[test]
+    fn a_folder_that_became_a_link() {
+        let dir = std::env::temp_dir().join(format!("platzwart-tui-umzug-{}", std::process::id()));
+        let (was, now) = (dir.join("vorher"), dir.join("nachher"));
+        std::fs::create_dir_all(&was).unwrap();
+        std::fs::write(was.join("weg.bin"), vec![1; 9_000]).unwrap();
+        let mut s = Tui::new(Some(sys::tidy(was.to_str().unwrap())), Show::Folders);
+        settle(&mut s);
+        std::fs::rename(&was, &now).unwrap();
+        clean::tests::link(&was, &now);
+        let delete = [KeyCode::Char('D'), KeyCode::Char('j')];
+        press(&mut s, &delete);
+        settle(&mut s);
+        assert!(s.note.contains("woandershin") && now.join("weg.bin").exists());
+        press(&mut s, &[KeyCode::Char('r')]);
+        settle(&mut s);
+        assert_eq!(s.tree.as_ref().unwrap().path, sys::tidy(now.to_str().unwrap()));
+        press(&mut s, &delete);
+        settle(&mut s);
+        assert!(!now.join("weg.bin").exists(), "{}", s.note);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

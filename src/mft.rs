@@ -770,7 +770,7 @@ mod tests {
             drop(tree);
             for _ in 0..2 {
                 let since = std::time::Instant::now();
-                let tree = crate::walk::folders(&format!("{letter}:\\"), &Progress::default()).unwrap();
+                let tree = crate::scan::scan(&format!("{letter}:\\"), false, &Progress::default()).unwrap().0;
                 println!(
                     "{letter}: folders {} ms, (files, folders, MB) {:?}",
                     since.elapsed().as_millis(),

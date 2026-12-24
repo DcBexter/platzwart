@@ -226,6 +226,8 @@ mod tests {
     #[test]
     fn the_system_drive_is_there() {
         let all = drives();
+        // deleting asks whether the path that was read is still what `tidy` makes of it
+        assert!(all.iter().all(|d| tidy(&d.path) == d.path));
         let root = all.iter().find(|d| d.path == "/").unwrap();
         assert!(root.total >= root.free && !root.system.is_empty() && is_drive("/") && !is_drive("/usr"));
     }
