@@ -863,7 +863,7 @@ fn ext_name(tree: &Tree, e: u32) -> String {
 }
 
 /// How wide a text is when nothing of it is cut off.
-fn width(ui: &Ui, text: impl Into<egui::WidgetText>) -> f32 {
+pub fn width(ui: &Ui, text: impl Into<egui::WidgetText>) -> f32 {
     let whole = Some(egui::TextWrapMode::Extend);
     text.into().into_galley(ui, whole, f32::INFINITY, egui::TextStyle::Body).size().x
 }
@@ -1283,12 +1283,12 @@ fn table(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::scan::long_path;
 
     /// All texts of one picture, each with where it ends.
-    fn texts(app: &mut App, ctx: &egui::Context, size: egui::Vec2) -> Vec<(String, f32)> {
+    pub fn texts(app: &mut App, ctx: &egui::Context, size: egui::Vec2) -> Vec<(String, Pos2)> {
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
         app.shot.as_mut().unwrap().frames = 0;
         let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
@@ -1296,7 +1296,7 @@ mod tests {
         let text = |s: &egui::epaint::ClippedShape| match &s.shape {
             egui::Shape::Text(t) => {
                 let shown = t.galley.rows.iter().flat_map(|r| r.glyphs.iter().map(|g| g.chr)).collect();
-                Some((shown, t.visual_bounding_rect().right()))
+                Some((shown, t.visual_bounding_rect().max))
             }
             _ => None,
         };
@@ -1331,7 +1331,7 @@ mod tests {
                 texts(&mut app, &ctx, size);
                 let all = texts(&mut app, &ctx, size);
                 for start in [&figures, shown, "10 ", "… 7 "] {
-                    let ends = all.iter().filter(|t| t.0.starts_with(start)).map(|t| t.1).fold(0.0, f32::max);
+                    let ends = all.iter().filter(|t| t.0.starts_with(start)).map(|t| t.1.x).fold(0.0, f32::max);
                     assert!((1.0..size.x).contains(&ends), "{start} at {ends} of {}", size.x);
                 }
                 let map = app.tiles.map.size[0] as f32;
