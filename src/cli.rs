@@ -285,11 +285,25 @@ fn look() -> Result<Option<String>, String> {
     Ok(rust_bausteine::update::find_newer_version(&PROGRAM)?.map(|found| found.0))
 }
 
+/// What is new, for the terminal: without the signs for headings, bold and code.
+fn plain(notes: &str) -> String {
+    let mut out = String::new();
+    for line in notes.lines() {
+        let heading = line.starts_with('#');
+        out += if heading { "\n" } else { "" };
+        let line = if heading { line.trim_start_matches(['#', ' ']) } else { line };
+        out += &harmless(&line.replace("**", "").replace('`', ""));
+        out.push('\n');
+    }
+    out
+}
+
 fn install_newest() -> Result<(), String> {
-    let Some(v) = look()? else {
+    let Some((v, notes)) = rust_bausteine::update::find_newer_version(&PROGRAM)? else {
         println!("Version {} {}", PROGRAM.version, t("ist die neueste.", "is the newest one."));
         return Ok(());
     };
+    println!("{}", plain(&notes));
     println!("{} {v} …", t("Lädt und installiert Version", "Loads and installs version"));
     rust_bausteine::update::install(&PROGRAM, &v)?;
     println!("{} {v}.", t("Fertig, Platzwart ist jetzt Version", "Done, Platzwart is now version"));
@@ -474,6 +488,12 @@ mod tests {
         for wrong in ["update x", "-n", "-n 0", "-n x", "--weg", "a b"] {
             assert!(ask(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn what_is_new_as_plain_text() {
+        let notes = "## Neu in 2\n- **A:** `b`\n  - c\x1b[2J\n## Neu in 1\n- d\n";
+        assert_eq!(plain(notes), "\nNeu in 2\n- A: b\n  - c\u{FFFD}[2J\n\nNeu in 1\n- d\n");
     }
 
     #[test]
