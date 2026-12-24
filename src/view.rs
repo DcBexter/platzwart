@@ -1,7 +1,7 @@
 //! How the main window looks: menu, tool bar, the lists and the map of tiles.
 
 use crate::app::{Act, App, MOST_ROWS, NAME, Settings, Sort, Tab};
-use crate::look::{Pal, bold, bytes, count, date, decimal, files, icon, icons, pal, t, title};
+use crate::look::{Pal, bold, bytes, count, date, decimal, files, icon, icons, pal, share_color, step, t, title};
 use crate::scan::Drive;
 use crate::scan::Way;
 use crate::sys;
@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 const ROW: f32 = 24.0;
+/// Folders are yellow everywhere.
+const FOLDER_COLOR: Color32 = Color32::from_rgb(232, 176, 60); // look: one of the colours in the list, like those of the types
 /// Width of the sign that opens a folder.
 const ARROW: f32 = 18.0;
 
@@ -29,8 +31,8 @@ impl eframe::App for App {
     }
 }
 
-fn bar_frame(ui: &Ui, x: i8, y: i8) -> egui::Frame {
-    egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(x, y))
+fn bar_frame(ui: &Ui, x: f32, y: f32) -> egui::Frame {
+    egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::from(vec2(x, y)))
 }
 
 impl App {
@@ -49,13 +51,16 @@ impl App {
     }
 
     fn window(&mut self, ui: &mut Ui) {
-        egui::Panel::top("menu").frame(bar_frame(ui, 8, 3)).show_separator_line(false).show(ui, |ui| self.menu(ui));
+        // the menus bring the room at the left along
+        let mut menu_frame = bar_frame(ui, step::S, step::XS);
+        menu_frame.inner_margin.left = 0;
+        egui::Panel::top("menu").frame(menu_frame).show_separator_line(false).show(ui, |ui| self.menu(ui));
         if self.tree.is_none() {
             return self.start_page(ui);
         }
-        egui::Panel::top("tools").frame(bar_frame(ui, 8, 4)).show(ui, |ui| self.tools(ui));
-        egui::Panel::top("drive").frame(bar_frame(ui, 14, 7)).show(ui, |ui| self.summary(ui));
-        egui::Panel::bottom("status").frame(bar_frame(ui, 14, 4)).show(ui, |ui| self.status(ui));
+        egui::Panel::top("tools").frame(bar_frame(ui, step::S, step::XS)).show(ui, |ui| self.tools(ui));
+        egui::Panel::top("drive").frame(bar_frame(ui, step::L, step::S)).show(ui, |ui| self.summary(ui));
+        egui::Panel::bottom("status").frame(bar_frame(ui, step::L, step::XS)).show(ui, |ui| self.status(ui));
         let Some(tree) = self.tree.clone() else { return };
         let high = ui.available_height();
         if self.set.map {
@@ -63,15 +68,15 @@ impl App {
                 .resizable(true)
                 .default_size(high * 0.44)
                 .size_range(90.0..=(high - 150.0).max(91.0));
-            p.frame(bar_frame(ui, 10, 6)).show(ui, |ui| self.map(ui, &tree));
+            p.frame(bar_frame(ui, step::S, step::XS)).show(ui, |ui| self.map(ui, &tree));
         }
         if self.set.types {
             let p = egui::Panel::right("types").resizable(true).default_size(370.0).size_range(200.0..=560.0);
-            p.frame(bar_frame(ui, 8, 6)).show(ui, |ui| self.types(ui, &tree));
+            p.frame(bar_frame(ui, step::S, step::XS)).show(ui, |ui| self.types(ui, &tree));
         }
-        egui::CentralPanel::default().frame(bar_frame(ui, 10, 6)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(bar_frame(ui, step::S, step::XS)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = 0.0;
                 for (tab, name) in [
                     (Tab::Folders, t("Ordner", "Folders")),
                     (Tab::Files, t("Dateien", "Files")),
@@ -91,7 +96,7 @@ impl App {
     }
 
     fn menu(&mut self, ui: &mut Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
+        egui_look::menu_bar(ui, |ui| {
             let loaded = self.tree.is_some() && self.scan.is_none();
             let one = loaded && self.cur != NONE;
             ui.menu_button(t("Datei", "File"), |ui| self.file_menu(ui, loaded));
@@ -142,11 +147,10 @@ impl App {
 
     fn menu_right(&mut self, ui: &mut Ui) {
         let p = pal(ui);
-        if let Some(version) = self.update.newer(&self.set.update) {
-            let text = RichText::new(format!("Update {version}")).color(p.on_accent);
-            if ui.add(egui::Button::new(text).fill(p.accent).min_size(vec2(104.0, 24.0))).clicked() {
-                self.acts.push(Act::NewVersion);
-            }
+        if let Some(version) = self.update.newer(&self.set.update)
+            && egui_look::bar_button(ui, &format!("Update {version}")).clicked()
+        {
+            self.acts.push(Act::NewVersion);
         }
         if self.admin {
             ui.label(RichText::new(t("Administrator", "Administrator")).small().color(p.weak));
@@ -163,6 +167,7 @@ impl App {
             }
             let p = pal(ui);
             let wide = ui.available_width().min(760.0);
+            // look: where the page begins, depending on the height of the window
             ui.add_space((ui.available_height() * 0.07).min(70.0));
             ui.vertical_centered(|ui| {
                 ui.set_width(wide);
@@ -178,10 +183,10 @@ impl App {
                             );
                         });
                     });
-                    ui.add_space(14.0);
+                    ui.add_space(step::L);
                     let left = (ui.available_height() - 90.0).max(120.0);
                     egui::ScrollArea::vertical().max_height(left).show(ui, |ui| self.drive_cards(ui));
-                    ui.add_space(6.0);
+                    ui.add_space(step::S);
                     ui.horizontal(|ui| self.folder_choice(ui));
                 });
             });
@@ -189,6 +194,7 @@ impl App {
     }
 
     fn drive_cards(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = step::XS;
         for d in &self.drives {
             if drive_card(ui, d) {
                 self.acts.push(Act::Scan(d.path.clone()));
@@ -200,8 +206,7 @@ impl App {
     }
 
     fn folder_choice(&mut self, ui: &mut Ui) {
-        if ui.add(egui::Button::new(t("Ordner wählen …", "Choose a folder …")).min_size(vec2(150.0, 34.0))).clicked()
-        {
+        if egui_look::button(ui, t("Ordner wählen …", "Choose a folder …")).clicked() {
             self.acts.push(Act::PickFolder);
         }
         if !self.admin && self.set.ask_admin && self.drives.iter().any(Drive::has_table) {
@@ -218,10 +223,11 @@ impl App {
         let p = pal(ui);
         let (n, d, b, done) =
             (s.p.files.load(Relaxed), s.p.dirs.load(Relaxed), s.p.bytes.load(Relaxed), s.p.done.load(Relaxed));
+        // look: where the page begins, depending on the height of the window
         ui.add_space(ui.available_height() * 0.28);
         ui.vertical_centered(|ui| {
             ui.label(title(format!("{} {}", s.path, t("wird eingelesen", "is being read")), 22.0));
-            ui.add_space(6.0);
+            ui.add_space(step::S);
             ui.label(
                 RichText::new(format!("{} · {} {}", files(n as u64), count(d as u64), t("Ordner", "folders")))
                     .size(17.0),
@@ -230,14 +236,14 @@ impl App {
                 RichText::new(format!("{} · {} s", bytes(b), decimal(s.since.elapsed().as_secs_f64(), 1)))
                     .color(p.weak),
             );
-            ui.add_space(12.0);
+            ui.add_space(step::L);
             if done > 0 {
                 ui.add(egui::ProgressBar::new(done as f32 / 1000.0).desired_width(360.0).fill(p.accent));
             } else {
                 ui.add(egui::Spinner::new().size(28.0).color(p.accent));
             }
-            ui.add_space(12.0);
-            if ui.button(t("Abbrechen", "Cancel")).clicked() {
+            ui.add_space(step::L);
+            if egui_look::button(ui, t("Abbrechen", "Cancel")).clicked() {
                 self.acts.push(Act::Stop);
             }
         });
@@ -248,7 +254,7 @@ impl App {
     fn tools(&mut self, ui: &mut Ui) {
         let p = pal(ui);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().item_spacing.x = step::XS;
             let free = !self.busy();
             let any = free && !self.sel.is_empty();
             let idle = self.job.is_none();
@@ -262,7 +268,7 @@ impl App {
             let normal = ui.visuals().text_color();
             b(
                 ui,
-                icon::HOME,
+                icon::HOUSE,
                 t("Laufwerke", "Drives"),
                 t("Anderes Laufwerk oder anderen Ordner wählen", "Choose another drive or folder"),
                 idle,
@@ -270,14 +276,14 @@ impl App {
                 Act::Home,
             );
             if self.scan.is_some() {
-                b(ui, icon::STOP, t("Abbrechen", "Cancel"), "", true, normal, Act::Stop);
+                b(ui, icon::X, t("Abbrechen", "Cancel"), "", true, normal, Act::Stop);
             } else {
-                b(ui, icon::REFRESH, t("Neu einlesen", "Read again"), "F5", free, normal, Act::Rescan);
+                b(ui, icon::ARROW_CLOCKWISE, t("Neu einlesen", "Read again"), "F5", free, normal, Act::Rescan);
             }
             divider(ui);
             b(
                 ui,
-                icon::BIN,
+                icon::TRASH,
                 t("Papierkorb", "Recycle"),
                 t("Auswahl in den Papierkorb verschieben (Entf)", "Move the selection to the recycle bin (Del)"),
                 any,
@@ -286,7 +292,7 @@ impl App {
             );
             b(
                 ui,
-                icon::SHRED,
+                icon::ERASER,
                 t("Löschen", "Delete"),
                 t("Auswahl endgültig löschen (Umschalt+Entf)", "Delete the selection for good (Shift+Del)"),
                 any,
@@ -294,7 +300,7 @@ impl App {
                 Act::Delete { for_good: true },
             );
             divider(ui);
-            b(ui, icon::OPEN, t("Öffnen", "Open"), "", one, normal, Act::Open);
+            b(ui, icon::ARROW_SQUARE_OUT, t("Öffnen", "Open"), "", one, normal, Act::Open);
             let name = if cfg!(windows) { "Explorer" } else { t("Ordner", "Folder") };
             b(ui, icon::FOLDER_OPEN, name, show_name(), one, normal, Act::Show);
             b(
@@ -310,7 +316,7 @@ impl App {
             divider(ui);
             b(
                 ui,
-                icon::ZOOM_IN,
+                icon::MAGNIFYING_GLASS_PLUS,
                 t("Vergrößern", "Zoom in"),
                 t("Nur den gewählten Ordner auf der Karte zeigen", "Show only the chosen folder on the map"),
                 one && self.set.map,
@@ -320,7 +326,7 @@ impl App {
             let zoomed = self.tree.as_ref().is_some_and(|t| t.root != self.tiles.root);
             b(
                 ui,
-                icon::ZOOM_OUT,
+                icon::MAGNIFYING_GLASS_MINUS,
                 t("Verkleinern", "Zoom out"),
                 t("Eine Ebene höher (Rücktaste)", "One level up (Backspace)"),
                 zoomed && self.set.map,
@@ -328,7 +334,7 @@ impl App {
                 Act::ZoomOut,
             );
             divider(ui);
-            b(ui, icon::SEARCH, t("Suchen", "Search"), t("Strg+F", "Ctrl+F"), true, normal, Act::Search);
+            b(ui, icon::MAGNIFYING_GLASS, t("Suchen", "Search"), t("Strg+F", "Ctrl+F"), true, normal, Act::Search);
         });
     }
 
@@ -337,7 +343,9 @@ impl App {
         let root = tree.node(tree.root);
         let whole = crate::scan::is_drive(&tree.path);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if whole { icon::DRIVE } else { icon::FOLDER }).font(icons(16.0)).color(p.accent));
+            ui.label(
+                RichText::new(if whole { icon::HARD_DRIVE } else { icon::FOLDER }).font(icons(16.0)).color(p.accent),
+            );
             let name = self.drives.iter().find(|d| whole && d.path == tree.path).map_or(tree.path.clone(), drive_name);
             ui.label(title(name, 15.0));
             if let Some((total, free)) = self.space.filter(|_| whole) {
@@ -450,7 +458,7 @@ impl App {
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), tree.name(id)));
             paint_row(ui, r, sel.contains(&id), id == cur);
             let x = cells[0].left() + 4.0 + deep as f32 * 16.0;
-            let sign = kids.then_some(if open.contains(&id) { icon::DOWN } else { icon::RIGHT });
+            let sign = kids.then_some(if open.contains(&id) { icon::CARET_DOWN } else { icon::CARET_RIGHT });
             folder_row(ui, tree, id, cells, x, sign, colors);
             let on_arrow = kids && r.interact_pointer_pos().is_some_and(|m| (x..x + ARROW).contains(&m.x));
             if r.clicked() && on_arrow {
@@ -524,18 +532,12 @@ impl App {
             let (read, total) = (d.p.read.load(Relaxed), d.p.total.load(Relaxed));
             ui.add(egui::ProgressBar::new(read as f32 / total.max(1) as f32).desired_width(220.0).fill(p.accent));
             ui.label(format!("{} {} {}", bytes(read), t("von", "of"), bytes(total)));
-            if ui.button(t("Abbrechen", "Cancel")).clicked() {
+            if egui_look::button(ui, t("Abbrechen", "Cancel")).clicked() {
                 self.acts.push(Act::StopDups);
             }
             return;
         }
-        if ui
-            .add(
-                egui::Button::new(RichText::new(t("Duplikate suchen", "Find duplicates")).color(p.on_accent))
-                    .fill(p.accent),
-            )
-            .clicked()
-        {
+        if egui_look::main_button(ui, t("Duplikate suchen", "Find duplicates")).clicked() {
             self.acts.push(Act::FindDups);
         }
         let name = |b: u64| format!("{} {}", t("ab", "from"), if b <= 1 { "1 B".into() } else { bytes(b) });
@@ -545,7 +547,7 @@ impl App {
             }
         });
         if let Some(g) = self.groups.as_ref().filter(|g| !g.is_empty()) {
-            let button = ui.button(t("Alle bis auf die neueste markieren", "Mark all but the newest"));
+            let button = egui_look::button(ui, t("Alle bis auf die neueste markieren", "Mark all but the newest"));
             if button.on_hover_text(t("Danach mit „Papierkorb“ aufräumen", "Then clean up with “Recycle”")).clicked()
             {
                 self.acts.push(Act::MarkSpare);
@@ -561,7 +563,7 @@ impl App {
         let p = pal(ui);
         ui.horizontal(|ui| self.dup_bar(ui));
         let Some(groups) = &self.groups else {
-            ui.add_space(20.0);
+            ui.add_space(step::L);
             ui.label(
                 RichText::new(t(
                     "Findet Dateien mit gleichem Inhalt, auch wenn sie verschieden heißen.",
@@ -572,7 +574,7 @@ impl App {
             return;
         };
         if groups.is_empty() {
-            ui.add_space(20.0);
+            ui.add_space(step::L);
             ui.label(t("Keine Duplikate gefunden.", "No duplicates found."));
             return;
         }
@@ -662,12 +664,12 @@ impl App {
     /// The folders from the root to the one on the map, each to click.
     fn way(&mut self, ui: &mut Ui, tree: &Tree) {
         let p = pal(ui);
-        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().item_spacing.x = step::XS;
         let mut way = tree.above(self.tiles.root);
         way.push(self.tiles.root);
         for (i, &id) in way.iter().enumerate() {
             if i > 0 {
-                ui.label(RichText::new(icon::RIGHT).font(icons(8.0)).color(p.weak));
+                ui.label(RichText::new(icon::CARET_RIGHT).font(icons(8.0)).color(p.weak));
             }
             if i + 1 == way.len() {
                 ui.label(title(tree.name(id), 13.0));
@@ -711,10 +713,13 @@ impl App {
         let chosen: HashSet<u32> = self.sel.iter().copied().take(500).filter(|&i| i != self.tiles.root).collect();
         for &(id, tile) in &map.tiles {
             if under == Some(id) {
+                // look: on the colours of the map
                 paint.rect_stroke(place(tile), 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
             } else if chosen.contains(&id) {
                 let tile = place(tile).expand(0.5);
+                // look: on the colours of the map
                 paint.rect_stroke(tile, 0.0, Stroke::new(3.5, Color32::from_black_alpha(200)), StrokeKind::Inside);
+                // look: on the colours of the map
                 paint.rect_stroke(tile, 0.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
             }
         }
@@ -852,7 +857,7 @@ fn drive_card(ui: &mut Ui, d: &Drive) -> bool {
     ui.painter().text(
         pos2(rect.left() + 30.0, rect.center().y),
         Align2::CENTER_CENTER,
-        icon::DRIVE,
+        icon::HARD_DRIVE,
         icons(24.0),
         p.accent,
     );
@@ -860,7 +865,7 @@ fn drive_card(ui: &mut Ui, d: &Drive) -> bool {
         egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(58.0, 9.0), rect.max - vec2(16.0, 8.0))),
     );
     let used = d.total - d.free.min(d.total);
-    inner.spacing_mut().item_spacing.y = 5.0;
+    inner.spacing_mut().item_spacing.y = step::XS;
     inner.horizontal(|ui| {
         ui.label(title(drive_name(d), 15.0));
         ui.label(RichText::new(&d.system).small().color(p.weak));
@@ -895,7 +900,7 @@ fn tab_button(ui: &mut Ui, name: &str, on: bool) -> bool {
 }
 
 /// A button of the tool bar: a sign with a word below it.
-fn tool(ui: &mut Ui, sign: char, name: &str, tip: &str, on: bool, color: Color32) -> bool {
+fn tool(ui: &mut Ui, sign: &str, name: &str, tip: &str, on: bool, color: Color32) -> bool {
     let p = pal(ui);
     let ink = ui.visuals().text_color();
     let (sense, ink, color) = if on {
@@ -1008,7 +1013,7 @@ fn share_cell(ui: &Ui, cell: Rect, part: f64, p: &Pal) {
     let r = cell.shrink2(vec2(5.0, 4.0));
     ui.painter().rect_filled(r, 3.0, p.line.gamma_multiply(0.7));
     let full = Rect::from_min_size(r.min, vec2(r.width() * part.clamp(0.0, 1.0) as f32, r.height()));
-    ui.painter().rect_filled(full, CornerRadius::same(3), p.bar);
+    ui.painter().rect_filled(full, CornerRadius::same(3), share_color(ui));
     ui.painter().text(
         r.right_center() - vec2(5.0, 0.0),
         Align2::RIGHT_CENTER,
@@ -1022,14 +1027,14 @@ fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Colo
     let n = tree.node(id);
     let clip = ui.painter().with_clip_rect(cell);
     if n.is_dir() {
-        let sign = if n.parent == NONE && crate::scan::is_drive(&tree.path) { icon::DRIVE } else { icon::FOLDER };
-        clip.text(at + vec2(8.0, 0.0), Align2::CENTER_CENTER, sign, icons(14.0), Color32::from_rgb(232, 176, 60));
+        let sign = if n.parent == NONE && crate::scan::is_drive(&tree.path) { icon::HARD_DRIVE } else { icon::FOLDER };
+        clip.text(at + vec2(8.0, 0.0), Align2::CENTER_CENTER, sign, icons(14.0), FOLDER_COLOR);
     } else if cell.contains(at) {
         swatch(ui, at + vec2(8.0, 0.0), colors.get(n.ext as usize).copied().unwrap_or(p.weak));
     }
     let mut end = cell;
     let mark = if n.is(DENIED) {
-        Some((icon::LOCK, p.warn))
+        Some((icon::LOCK_SIMPLE, p.warn))
     } else if n.is(LINK) || n.is(JUNCTION) {
         Some((icon::LINK, p.weak))
     } else {
@@ -1044,7 +1049,7 @@ fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Colo
 }
 
 /// What stands in a row of the tree; `x` is where its arrow begins, `sign` the arrow.
-fn folder_row(ui: &Ui, tree: &Tree, id: u32, cells: &[Rect], x: f32, sign: Option<char>, colors: &[Color32]) {
+fn folder_row(ui: &Ui, tree: &Tree, id: u32, cells: &[Rect], x: f32, sign: Option<&str>, colors: &[Color32]) {
     let (n, p, y) = (tree.node(id), pal(ui), cells[0].center().y);
     if let Some(sign) = sign {
         ui.painter().with_clip_rect(cells[0]).text(
@@ -1126,7 +1131,7 @@ fn head_cell(ui: &Ui, id: &str, i: usize, c: Rect, col: &Col, sort: Option<Sort>
         paint.text(
             c.right_center() - vec2(9.0, 0.0),
             Align2::CENTER_CENTER,
-            if s.up { icon::UP } else { icon::DOWN },
+            if s.up { icon::CARET_UP } else { icon::CARET_DOWN },
             icons(8.0),
             p.accent,
         );

@@ -19,6 +19,7 @@ path = "src/main.rs"
 blake3 = "1.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = "0.38.1"
+egui-look = { path = "F:/Workspace/egui-look" }
 egui-app-update = { git = "https://github.com/DcBexter/egui-app-update", tag = "v0.1.0" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }

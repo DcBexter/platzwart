@@ -268,7 +268,7 @@ impl App {
             shot: shot.map(|file| Shot {
                 file,
                 frames: 0,
-                delete: show.as_deref() == Some("delete"),
+                delete: show.iter().any(|show| show.contains("delete")),
                 done: Default::default(),
             }),
             widths: Default::default(),
@@ -279,21 +279,28 @@ impl App {
         if let Some(p) = path {
             app.begin(ctx, p);
         }
-        match show.as_deref() {
-            Some("about") => app.update.open_about(),
-            Some("update") => {
-                app.set.update.found = "9.9.9".into();
-                app.set.update.notes =
-                    "## Neu in 9.9.9\n- **Suche:** findet jetzt auch Ordner\n- Behebt kleine Fehler".into();
-                app.update.open_newer();
+        // several at once: `light,about`
+        for show in show.iter().flat_map(|show| show.split(',')) {
+            match show {
+                "about" => app.update.open_about(),
+                "update" => {
+                    app.set.update.found = "9.9.9".into();
+                    app.set.update.notes =
+                        "## Neu in 9.9.9\n- **Suche:** findet jetzt auch Ordner\n- Behebt kleine Fehler".into();
+                    app.update.open_newer();
+                }
+                "files" => app.tab = Tab::Files,
+                "dups" => app.tab = Tab::Dups,
+                "dark" => {
+                    app.set.theme = "dark".into();
+                    app.apply(ctx);
+                }
+                "light" => {
+                    app.set.theme = "light".into();
+                    app.apply(ctx);
+                }
+                _ => {}
             }
-            Some("files") => app.tab = Tab::Files,
-            Some("dups") => app.tab = Tab::Dups,
-            Some("light") => {
-                app.set.theme = "light".into();
-                app.apply(ctx);
-            }
-            _ => {}
         }
         app
     }
@@ -971,8 +978,10 @@ impl App {
             .filter(|_| self.set.free && self.tiles.root == tree.root && scan::is_drive(&tree.path))
             .map_or(0, |s| s.1);
         let (back, frame) = if dark {
+            // look: the map
             (Color32::from_gray(20), Color32::from_rgb(52, 55, 62))
         } else {
+            // look: the map
             (Color32::from_gray(236), Color32::from_rgb(206, 211, 219))
         };
         let look = treemap::Look {
@@ -1082,7 +1091,7 @@ mod tests {
             std::fs::write(dir.join(f), vec![7; n]).unwrap();
         }
         let ctx = egui::Context::default();
-        look::set_up(&ctx);
+        egui_look::set_up(&ctx, egui_look::Density::Normal);
         let mut app = App::new(&ctx, Some(dir.display().to_string()), Some("unused.png".into()), None);
         app.set.dup_least = 1;
         // a picture is not wanted here, only that nothing is saved

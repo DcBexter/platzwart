@@ -1,9 +1,9 @@
 //! The windows in front: confirm deleting and messages. Those about the program and for updates are in `update`.
 
 use crate::app::{App, Dialog};
-use crate::look::{bytes, count, files, icon, icons, pal, t, title};
+use crate::look::{bytes, count, files, icon, pal, t, title};
 use crate::tree::Tree;
-use eframe::egui::{self, Color32, RichText, Ui, vec2};
+use eframe::egui::{self, Response, RichText, Ui};
 
 /// Set when the window is done with.
 struct Face {
@@ -13,51 +13,35 @@ struct Face {
 }
 
 impl Face {
-    fn main(&mut self, ui: &mut Ui, text: &str, fill: Color32, ink: Color32) -> bool {
-        let r = ui.add(egui::Button::new(RichText::new(text).color(ink)).fill(fill).min_size(vec2(120.0, 32.0)));
-        if self.fresh {
+    /// A button that closes the window; `first` has the keyboard when it opens.
+    fn closes(&mut self, r: Response, first: bool) -> bool {
+        if self.fresh && first {
             r.request_focus();
-        }
-        if r.has_focus() {
-            ui.painter().rect_stroke(
-                r.rect.expand(2.0),
-                7.0,
-                egui::Stroke::new(1.5, ui.visuals().text_color()),
-                egui::StrokeKind::Outside,
-            );
         }
         self.close |= r.clicked();
         r.clicked()
-    }
-
-    fn ok(&mut self, ui: &mut Ui, text: &str) -> bool {
-        let p = pal(ui);
-        self.main(ui, text, p.accent, p.on_accent)
     }
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut d) = app.dialog.take() else { return };
     let mut f = Face { close: false, fresh: std::mem::take(&mut app.fresh_dialog) };
-    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(22.0);
-    let r = egui::Modal::new(egui::Id::unique("dialog"))
-        .frame(frame)
-        .backdrop_color(Color32::from_black_alpha(110))
-        .show(ctx, |ui| {
-            ui.set_width(500.0);
-            match &mut d {
-                Dialog::Delete { list, stays, for_good } => confirm(app, ui, &mut f, list, stays, *for_good),
-                Dialog::Text { title: head, lines, bad } => message(ui, &mut f, head, lines, *bad),
-            }
-        });
+    let head = match &d {
+        Dialog::Delete { for_good: true, .. } => {
+            format!("{}  {}", icon::WARNING, t("Endgültig löschen?", "Delete for good?"))
+        }
+        Dialog::Delete { .. } => {
+            format!("{}  {}", icon::TRASH, t("In den Papierkorb verschieben?", "Move to the recycle bin?"))
+        }
+        Dialog::Text { title, bad, .. } => format!("{}  {title}", if *bad { icon::WARNING } else { icon::INFO }),
+    };
+    let r = egui_look::dialog(ctx, &head, 500.0, |ui| match &mut d {
+        Dialog::Delete { list, stays, for_good } => confirm(app, ui, &mut f, list, stays, *for_good),
+        Dialog::Text { lines, .. } => message(ui, &mut f, lines),
+    });
     if !(f.close || r.should_close()) && app.dialog.is_none() {
         app.dialog = Some(d);
     }
-}
-
-fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    ui.add_space(12.0);
-    ui.horizontal(add);
 }
 
 fn confirm(app: &mut App, ui: &mut Ui, f: &mut Face, list: &[u32], stays: &[(String, &'static str)], for_good: bool) {
@@ -68,20 +52,7 @@ fn confirm(app: &mut App, ui: &mut Ui, f: &mut Face, list: &[u32], stays: &[(Str
         let x = tree.node(i);
         (sum, n) = (sum + x.alloc, n + x.files as u64 + !x.is_dir() as u64);
     }
-    ui.horizontal(|ui| {
-        let (sign, color) = if for_good { (icon::WARNING, p.danger) } else { (icon::BIN, p.accent) };
-        ui.label(RichText::new(sign).font(icons(24.0)).color(color));
-        ui.label(title(
-            if for_good {
-                t("Endgültig löschen?", "Delete for good?")
-            } else {
-                t("In den Papierkorb verschieben?", "Move to the recycle bin?")
-            },
-            20.0,
-        ));
-    });
-    ui.add_space(4.0);
-    ui.label(title(format!("{} · {}", bytes(sum), files(n)), 15.0));
+    ui.label(title(format!("{} · {}", bytes(sum), files(n)), 14.0));
     what_goes(ui, &tree, list);
     for (path, why) in stays.iter().take(5) {
         ui.label(RichText::new(format!("{} {path}. {why}", t("Bleibt stehen:", "Stays:"))).color(p.warn));
@@ -93,7 +64,7 @@ fn confirm(app: &mut App, ui: &mut Ui, f: &mut Face, list: &[u32], stays: &[(Str
         ui.checkbox(&mut never, t("Beim Papierkorb nicht mehr nachfragen", "Do not ask again for the recycle bin"));
         app.set.ask_bin = !never;
     }
-    buttons(ui, |ui| {
+    egui_look::buttons(ui, |ui| {
         if yes_or_no(ui, f, for_good) {
             app.save();
             app.delete(ui.ctx(), list.to_vec(), for_good);
@@ -102,7 +73,7 @@ fn confirm(app: &mut App, ui: &mut Ui, f: &mut Face, list: &[u32], stays: &[(Str
 }
 
 fn what_goes(ui: &mut Ui, tree: &Tree, list: &[u32]) {
-    egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+    egui_look::card(ui, |ui| {
         egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
             for &i in list.iter().take(100) {
                 ui.horizontal(|ui| path_and_size(ui, &tree.path_of(i).display().to_string(), tree.node(i).alloc));
@@ -125,33 +96,25 @@ fn path_and_size(ui: &mut Ui, path: &str, size: u64) {
 
 /// The buttons below the question. When deleting for good, Enter must not do it at once: "Cancel" has the keyboard.
 fn yes_or_no(ui: &mut Ui, f: &mut Face, for_good: bool) -> bool {
-    let fresh = f.fresh;
     let go = if for_good {
-        f.fresh = false;
-        let ink = if ui.visuals().dark_mode { Color32::BLACK } else { Color32::WHITE };
-        f.main(ui, t("Endgültig löschen", "Delete for good"), pal(ui).danger, ink)
+        egui_look::danger_button(ui, t("Endgültig löschen", "Delete for good"))
     } else {
-        f.ok(ui, t("In den Papierkorb", "Recycle"))
+        egui_look::main_button(ui, t("In den Papierkorb", "Recycle"))
     };
-    let no = ui.add(egui::Button::new(t("Abbrechen", "Cancel")).min_size(vec2(96.0, 32.0)));
-    if fresh && for_good {
-        no.request_focus();
-    }
-    f.close |= no.clicked();
+    let go = f.closes(go, !for_good);
+    let no = egui_look::button(ui, t("Abbrechen", "Cancel"));
+    f.closes(no, for_good);
     go
 }
 
-fn message(ui: &mut Ui, f: &mut Face, head: &str, lines: &[String], bad: bool) {
-    let p = pal(ui);
-    ui.horizontal(|ui| {
-        let (sign, color) = if bad { (icon::WARNING, p.warn) } else { (icon::INFO, p.accent) };
-        ui.label(RichText::new(sign).font(icons(22.0)).color(color));
-        ui.add(egui::Label::new(title(head, 19.0)).wrap());
-    });
+fn message(ui: &mut Ui, f: &mut Face, lines: &[String]) {
     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
         for l in lines.iter().take(200) {
             ui.add(egui::Label::new(l).wrap().selectable(true));
         }
     });
-    buttons(ui, |ui| _ = f.ok(ui, "OK"));
+    egui_look::buttons(ui, |ui| {
+        let ok = egui_look::main_button(ui, "OK");
+        f.closes(ok, true)
+    });
 }

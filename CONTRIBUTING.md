@@ -10,7 +10,7 @@ cargo fmt
 cargo clippy --all-targets -- -D warnings
 ```
 
-Für Bilder der Oberfläche: `platzwart --scan Ordner --screenshot bild.png`, wahlweise mit `--show files`, `dups`, `light`, `about`, `update` oder `delete`.
+Für Bilder der Oberfläche: `platzwart --scan Ordner --screenshot bild.png`, wahlweise mit `--show files`, `dups`, `light`, `dark`, `about`, `update` oder `delete`, auch mehrere: `light,about`.
 
 ## Prüfungen
 

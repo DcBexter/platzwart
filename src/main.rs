@@ -92,7 +92,7 @@ fn main() -> eframe::Result {
         app::NAME,
         options,
         Box::new(move |cc| {
-            look::set_up(&cc.egui_ctx);
+            egui_look::set_up(&cc.egui_ctx, egui_look::Density::Normal);
             Ok(Box::new(app::App::new(&cc.egui_ctx, path, shot, show)))
         }),
     );

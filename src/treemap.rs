@@ -128,9 +128,11 @@ pub fn draw(t: &Tree, root: u32, w: usize, h: usize, look: &Look) -> Map {
     let len = LIGHT.iter().map(|v| v * v).sum::<f32>().sqrt();
     leaves.par_iter().with_min_len(256).for_each(|l| {
         let ext = t.node(l.id).ext;
+        // look: the map
         let mut c = look.colors.get(ext as usize).copied().unwrap_or(Color32::GRAY);
         if look.only.is_some_and(|o| o != ext) {
             let g = (c.r() as u32 * 3 + c.g() as u32 * 6 + c.b() as u32) / 10;
+            // look: the map
             c = Color32::from_gray((g / 3 + 18) as u8);
         }
         let base = normal(c);
