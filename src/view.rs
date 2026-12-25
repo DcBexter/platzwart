@@ -10,7 +10,6 @@ use crate::scan::Way;
 use crate::sys;
 use crate::tree::{DENIED, HIDDEN, JUNCTION, LINK, NONE, Tree};
 use crate::treemap::FREE;
-use crate::update::PROGRAM;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
@@ -115,9 +114,7 @@ impl App {
                 item(ui, acts, true, t("Andere Version installieren …", "Install another version …"), "", || {
                     Act::Versions
                 });
-                if ui.button(t("Was ist neu?", "What is new?")).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{}/releases", PROGRAM.repo)));
-                }
+                item(ui, acts, true, t("Was ist neu?", "What is new?"), "", || Act::WhatsNew);
                 ui.separator();
                 item(ui, acts, true, &format!("{} {NAME}", t("Über", "About")), "", || Act::About);
             });
