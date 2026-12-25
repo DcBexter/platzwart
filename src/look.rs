@@ -3,7 +3,7 @@
 use eframe::egui::{Color32, FontId, RichText, Ui};
 
 pub use crate::text::*;
-pub use rust_bausteine::look::{Pal, bold, icon, pal, step};
+pub use rust_bausteine::look::{Pal, bold, context_menu, icon, menu_bar, menu_button, pal, step};
 
 /// The colours of the file types, in the order of how much they take up. The last one is for all the others.
 // look: they tell the tiles of the map apart
