@@ -71,19 +71,6 @@ fn become_terminal_program() {
     }
 }
 
-/// Gives the title bar the colours of the program before the window shows: set later, Windows may keep it half dark.
-fn title_bar(cc: &eframe::CreationContext<'_>) {
-    use winit::window::Theme;
-    let theme = match cc.egui_ctx.options(|o| o.theme_preference) {
-        egui::ThemePreference::Dark => Some(Theme::Dark),
-        egui::ThemePreference::Light => Some(Theme::Light),
-        egui::ThemePreference::System => None,
-    };
-    if let Some(window) = cc.winit_window() {
-        window.set_theme(theme);
-    }
-}
-
 fn main() -> eframe::Result {
     #[cfg(windows)]
     sys::only_system_libraries();
@@ -120,26 +107,13 @@ fn main() -> eframe::Result {
         viewport = viewport.with_active(false).with_window_level(egui::WindowLevel::AlwaysOnBottom);
     }
     let show = after("--show");
-    let mut app: Option<eframe::AppCreator> = Some(Box::new(move |cc| {
+    let app: eframe::AppCreator = Box::new(move |cc| {
         rust_bausteine::look::set_up(&cc.egui_ctx, rust_bausteine::look::Density::Normal);
         let app = app::App::new(&cc.egui_ctx, path, shot, show);
-        title_bar(cc);
         Ok(Box::new(app))
-    }));
-    let mut open = |renderer| {
-        let options =
-            eframe::NativeOptions { centered: true, viewport: viewport.clone(), renderer, ..Default::default() };
-        eframe::run_native(app::NAME, options, Box::new(|cc| app.take().ok_or("opened once")?(cc)))
-    };
-    let run = open(eframe::Renderer::Glow);
-    // without a graphics driver Windows has only OpenGL 1.1, but DirectX 12 in software
-    #[cfg(windows)]
-    let run = match run {
-        Err(eframe::Error::OpenGL(_) | eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..)) => {
-            open(eframe::Renderer::Wgpu)
-        }
-        run => run,
-    };
+    });
+    let options = || eframe::NativeOptions { centered: true, viewport: viewport.clone(), ..Default::default() };
+    let run = rust_bausteine::window::run(app::NAME, options, app);
     if let Err(e) = &run {
         // without a console the error would stay unseen
         rfd::MessageDialog::new()
