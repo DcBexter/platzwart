@@ -2,7 +2,7 @@
 //! and the program for the terminal each update the other with them when it lies beside them.
 
 use crate::text::german;
-use rust_bausteine::update::{Program, TEXTS};
+use rust_bausteine::update::{Program, Settings, TEXTS};
 
 const ABOUT: &str = "Shows which files and folders take up the most space.";
 
@@ -48,4 +48,26 @@ fn translate(english: &'static str) -> &'static str {
         return "Zeigt, welche Dateien und Ordner am meisten Platz belegen.";
     }
     TEXTS.iter().find(|text| text.0 == english).map_or(english, |text| text.1)
+}
+
+/// Whether the look for updates at the start is switched off from outside, whatever the settings say.
+pub fn is_off_by_variable() -> bool {
+    std::env::var_os("PLATZWART_NO_UPDATE_CHECK").is_some_and(|v| !v.is_empty())
+}
+
+/// The settings for the start. They are a copy, so that the variable does not end up in the file.
+pub fn at_start(set: &Settings, off_by_variable: bool) -> Settings {
+    Settings { off: set.off || off_by_variable, ..set.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_variable_only_switches_off() {
+        let set = |off| Settings { off, last: 7, ..Default::default() };
+        assert_eq!([at_start(&set(false), true), at_start(&set(false), false)], [set(true), set(false)]);
+        assert_eq!([at_start(&set(true), true), at_start(&set(true), false)], [set(true), set(true)]);
+    }
 }

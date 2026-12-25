@@ -346,13 +346,6 @@ impl App {
             ui.label(
                 RichText::new(if whole { icon::HARD_DRIVE } else { icon::FOLDER }).font(icons(16.0)).color(p.accent),
             );
-            let name = self.drives.iter().find(|d| whole && d.path == tree.path).map_or(tree.path.clone(), drive_name);
-            ui.label(title(name, 15.0));
-            if let Some((total, free)) = self.space.filter(|_| whole) {
-                self.usage(ui, total, free, root.alloc);
-            } else {
-                ui.label(format!("{} · {}", bytes(root.alloc), files(root.files as u64)));
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let all = root.files as u64 + root.dirs as u64;
                 let text = format!(
@@ -369,6 +362,19 @@ impl App {
                     Way::Folders => t("Ordner für Ordner gelesen", "Read folder by folder"),
                 };
                 ui.label(RichText::new(text).color(p.weak)).on_hover_text(how);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let name = self.drives.iter().find(|d| whole && d.path == tree.path);
+                    let name = title(name.map_or(tree.path.clone(), drive_name), 15.0);
+                    let room = ui.available_width() - ui.spacing().item_spacing.x;
+                    if let Some((total, free)) = self.space.filter(|_| whole) {
+                        cut(ui, room * 0.4, |ui| ui.label(name));
+                        self.usage(ui, total, free, root.alloc);
+                    } else {
+                        let figures = format!("{} · {}", bytes(root.alloc), files(root.files as u64));
+                        cut(ui, room - width(ui, &figures), |ui| ui.label(name));
+                        ui.label(figures);
+                    }
+                });
             });
         });
     }
@@ -415,7 +421,10 @@ impl App {
             }
             if let Some(s) = &self.scan {
                 ui.spinner();
-                ui.label(format!("{} … {}", s.path, files(s.p.files.load(Relaxed) as u64)));
+                let found = format!("… {}", files(s.p.files.load(Relaxed) as u64));
+                let room = ui.available_width() - ui.spacing().item_spacing.x - width(ui, &found);
+                cut(ui, room, |ui| ui.label(&s.path));
+                ui.label(found);
                 return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -458,8 +467,11 @@ impl App {
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), tree.name(id)));
             paint_row(ui, r, sel.contains(&id), id == cur);
             let x = cells[0].left() + 4.0 + deep as f32 * 16.0;
-            let sign = kids.then_some(if open.contains(&id) { icon::CARET_DOWN } else { icon::CARET_RIGHT });
-            folder_row(ui, tree, id, cells, x, sign, colors);
+            let weak = weak(ui, sel.contains(&id));
+            if kids {
+                paint_caret(ui, cells[0], x, open.contains(&id), weak);
+            }
+            folder_row(ui, tree, id, cells, x + ARROW, weak, colors);
             let on_arrow = kids && r.interact_pointer_pos().is_some_and(|m| (x..x + ARROW).contains(&m.x));
             if r.clicked() && on_arrow {
                 acts.push(Act::Toggle(id));
@@ -644,7 +656,7 @@ impl App {
                 share_cell(ui, c, e.alloc as f64 / all, p);
             }
             for (c, s) in cells.iter().skip(2).zip([bytes(e.alloc), count(e.files as u64)]) {
-                right(ui, *c, s, p);
+                right(ui, *c, s, weak(ui, only == Some(id)));
             }
             if r.double_clicked() {
                 acts.push(Act::FilesOf(Some(id)));
@@ -668,13 +680,29 @@ impl App {
         ui.spacing_mut().item_spacing.x = step::XS;
         let mut way = tree.above(self.tiles.root);
         way.push(self.tiles.root);
-        for (i, &id) in way.iter().enumerate() {
+        let last = way.len() - 1;
+        let name = |i: usize| match tree.name(way[i]) {
+            n if i == last => title(n, 13.0),
+            n => RichText::new(n),
+        };
+        let sign = || RichText::new(icon::CARET_RIGHT).font(icons(8.0)).color(p.weak);
+        let before = width(ui, sign()) + 2.0 * ui.spacing().item_spacing.x;
+        // the folder on the map matters most: what does not fit is missing at the beginning
+        let (mut first, mut room) = (last, ui.available_width() - before);
+        let mut rest = room - width(ui, name(last));
+        while first > 0 && rest > 60.0 {
+            first -= 1;
+            room = rest - before;
+            rest = room - width(ui, name(first));
+        }
+        for (i, &id) in way.iter().enumerate().skip(first) {
             if i > 0 {
-                ui.label(RichText::new(icon::CARET_RIGHT).font(icons(8.0)).color(p.weak));
+                ui.label(sign());
             }
-            if i + 1 == way.len() {
-                ui.label(title(tree.name(id), 13.0));
-            } else if ui.link(tree.name(id)).clicked() {
+            let room = if i == first { room } else { f32::INFINITY };
+            if i == last {
+                cut(ui, room, |ui| ui.label(name(i)));
+            } else if cut(ui, room, |ui| ui.link(name(i))).clicked() {
                 self.acts.push(Act::Zoom(id));
             }
         }
@@ -832,6 +860,22 @@ fn drive_name(d: &Drive) -> String {
 fn ext_name(tree: &Tree, e: u32) -> String {
     let n = &tree.exts[e as usize].name;
     if n.is_empty() { t("(ohne Endung)", "(no ending)").into() } else { n.clone() }
+}
+
+/// How wide a text is when nothing of it is cut off.
+pub fn width(ui: &Ui, text: impl Into<egui::WidgetText>) -> f32 {
+    let whole = Some(egui::TextWrapMode::Extend);
+    text.into().into_galley(ui, whole, f32::INFINITY, egui::TextStyle::Body).size().x
+}
+
+/// Text that ends with … where it would be wider than this.
+fn cut(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> Response) -> Response {
+    let one = |ui: &mut Ui| {
+        ui.set_max_width(width.min(ui.available_width()));
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        add(ui)
+    };
+    ui.scope(one).inner
 }
 
 fn usage_bar(ui: &mut Ui, size: egui::Vec2, part: f32) {
@@ -994,8 +1038,13 @@ fn text(ui: &Ui, cell: Rect, x: f32, s: &str, color: Color32) {
     ui.painter().galley(pos2(x, cell.center().y - g.size().y / 2.0), g, color);
 }
 
-fn right(ui: &Ui, cell: Rect, s: String, p: &Pal) {
-    let color = if s == "0 B" || s == "0" { p.weak } else { ui.visuals().text_color() };
+/// Weak text would be hard to read on a chosen row.
+fn weak(ui: &Ui, chosen: bool) -> Color32 {
+    if chosen { ui.visuals().text_color() } else { pal(ui).weak }
+}
+
+fn right(ui: &Ui, cell: Rect, s: String, weak: Color32) {
+    let color = if s == "0 B" || s == "0" { weak } else { ui.visuals().text_color() };
     ui.painter().with_clip_rect(cell).text(
         cell.right_center() - vec2(6.0, 0.0),
         Align2::RIGHT_CENTER,
@@ -1024,20 +1073,20 @@ fn share_cell(ui: &Ui, cell: Rect, part: f64, p: &Pal) {
     );
 }
 
-fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Color32], p: &Pal) {
+fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Color32], weak: Color32) {
     let n = tree.node(id);
     let clip = ui.painter().with_clip_rect(cell);
     if n.is_dir() {
         let sign = if n.parent == NONE && crate::scan::is_drive(&tree.path) { icon::HARD_DRIVE } else { icon::FOLDER };
         clip.text(at + vec2(8.0, 0.0), Align2::CENTER_CENTER, sign, icons(14.0), FOLDER_COLOR);
     } else if cell.contains(at) {
-        swatch(ui, at + vec2(8.0, 0.0), colors.get(n.ext as usize).copied().unwrap_or(p.weak));
+        swatch(ui, at + vec2(8.0, 0.0), colors.get(n.ext as usize).copied().unwrap_or(pal(ui).weak));
     }
     let mut end = cell;
     let mark = if n.is(DENIED) {
-        Some((icon::LOCK_SIMPLE, p.warn))
+        Some((icon::LOCK_SIMPLE, pal(ui).warn))
     } else if n.is(LINK) || n.is(JUNCTION) {
-        Some((icon::LINK, p.weak))
+        Some((icon::LINK, weak))
     } else {
         None
     };
@@ -1045,32 +1094,30 @@ fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Colo
         end.max.x -= 20.0;
         clip.text(cell.right_center() - vec2(12.0, 0.0), Align2::CENTER_CENTER, sign, icons(11.0), c);
     }
-    let color = if n.is(HIDDEN) { p.weak } else { ui.visuals().text_color() };
+    let color = if n.is(HIDDEN) { weak } else { ui.visuals().text_color() };
     text(ui, end, at.x + 20.0, &tree.name(id), color);
 }
 
-/// What stands in a row of the tree; `x` is where its arrow begins, `sign` the arrow.
-fn folder_row(ui: &Ui, tree: &Tree, id: u32, cells: &[Rect], x: f32, sign: Option<&str>, colors: &[Color32]) {
-    let (n, p, y) = (tree.node(id), pal(ui), cells[0].center().y);
-    if let Some(sign) = sign {
-        ui.painter().with_clip_rect(cells[0]).text(
-            pos2(x + ARROW / 2.0, y),
-            Align2::CENTER_CENTER,
-            sign,
-            icons(9.0),
-            p.weak,
-        );
-    }
-    name_cell(ui, cells[0], pos2(x + ARROW + 2.0, y), tree, id, colors, p);
+/// The arrow of a folder with contents, pointing down while it is open.
+fn paint_caret(ui: &Ui, cell: Rect, x: f32, open: bool, weak: Color32) {
+    let sign = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+    let at = pos2(x + ARROW / 2.0, cell.center().y);
+    ui.painter().with_clip_rect(cell).text(at, Align2::CENTER_CENTER, sign, icons(9.0), weak);
+}
+
+/// What stands in a row of the tree behind its arrow, which ends at `x`.
+fn folder_row(ui: &Ui, tree: &Tree, id: u32, cells: &[Rect], x: f32, weak: Color32, colors: &[Color32]) {
+    let n = tree.node(id);
+    name_cell(ui, cells[0], pos2(x + 2.0, cells[0].center().y), tree, id, colors, weak);
     if let Some(&c) = cells.get(1) {
         let whole = if n.parent == NONE { n.alloc } else { tree.node(n.parent).alloc };
-        share_cell(ui, c, if whole == 0 { 0.0 } else { n.alloc as f64 / whole as f64 }, p);
+        share_cell(ui, c, if whole == 0 { 0.0 } else { n.alloc as f64 / whole as f64 }, pal(ui));
     }
     let of_dir = |v: u32| if n.is_dir() { count(v as u64) } else { String::new() };
     for (c, s) in
         cells.iter().skip(2).zip([bytes(n.size), bytes(n.alloc), of_dir(n.files), of_dir(n.dirs), date(n.mtime)])
     {
-        right(ui, *c, s, p);
+        right(ui, *c, s, weak);
     }
 }
 
@@ -1086,15 +1133,15 @@ fn file_row(
     colors: &[Color32],
     acts: &mut Vec<Act>,
 ) {
-    let (n, p) = (tree.node(id), pal(ui));
+    let (n, weak) = (tree.node(id), weak(ui, sel.contains(&id)));
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), tree.name(id)));
     paint_row(ui, r, sel.contains(&id), id == cur);
-    name_cell(ui, cells[0], pos2(cells[0].left() + 6.0, r.rect.center().y), tree, id, colors, p);
+    name_cell(ui, cells[0], pos2(cells[0].left() + 6.0, r.rect.center().y), tree, id, colors, weak);
     if let Some(&c) = cells.get(1) {
-        text(ui, c, c.left() + 6.0, &tree.path_of(n.parent).display().to_string(), p.weak);
+        text(ui, c, c.left() + 6.0, &tree.path_of(n.parent).display().to_string(), weak);
     }
     for (c, s) in cells.iter().skip(2).zip([bytes(n.size), bytes(n.alloc), date(n.mtime)]) {
-        right(ui, *c, s, p);
+        right(ui, *c, s, weak);
     }
     if r.double_clicked() {
         acts.push(Act::Open);
@@ -1233,4 +1280,63 @@ fn table(
         widths[i] = (widths[i] - by).clamp(44.0, 700.0);
     }
     new
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::scan::long_path;
+
+    /// All texts of one picture, each with where it ends.
+    pub fn texts(app: &mut App, ctx: &egui::Context, size: egui::Vec2) -> Vec<(String, Pos2)> {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+        app.shot.as_mut().unwrap().frames = 0;
+        let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
+        out.textures_delta.clear();
+        let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => {
+                let shown = t.galley.rows.iter().flat_map(|r| r.glyphs.iter().map(|g| g.chr)).collect();
+                Some((shown, t.visual_bounding_rect().max))
+            }
+            _ => None,
+        };
+        out.shapes.iter().filter_map(text).collect()
+    }
+
+    #[test]
+    fn a_long_path_leaves_room_for_the_rest() {
+        let dir = std::env::temp_dir().join(format!("platzwart-lang-{}", std::process::id()));
+        let names: Vec<String> = (0..9).map(|i| format!("{i} ein Ordner mit langem Namen")).collect();
+        let deep = names.iter().fold(dir.clone(), |d, n| d.join(n));
+        std::fs::create_dir_all(long_path(&deep)).unwrap();
+        std::fs::write(long_path(&deep.join("a.bin")), vec![1; 5000]).unwrap();
+        let (mut tree, _) = crate::scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap();
+        std::fs::remove_dir_all(long_path(&dir)).unwrap();
+        tree.path = format!("X:{}", "/abcdefghi".repeat(19));
+        let inside = (0..tree.nodes.len() as u32).find(|&i| tree.name(i) == names[8]).unwrap();
+
+        let ctx = egui::Context::default();
+        rust_bausteine::look::set_up(&ctx, rust_bausteine::look::Density::Normal);
+        let mut app = App::new(&ctx, None, Some("x".into()), None);
+        let figures = format!("{} · {}", bytes(tree.node(0).alloc), files(1));
+        // while it is read again
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let (path, p) = (tree.path.clone(), Arc::new(crate::scan::Progress::default()));
+        p.files.store(7, Relaxed);
+        app.scan = Some(crate::scan::Job { path, p, since: std::time::Instant::now(), rx, into: None });
+        app.tree = Some(Arc::new(tree));
+        for size in [vec2(720.0, 460.0), vec2(1280.0, 820.0)] {
+            for (zoomed, shown) in [(0, "X:/"), (inside, &*names[8])] {
+                app.tiles.root = zoomed;
+                texts(&mut app, &ctx, size);
+                let all = texts(&mut app, &ctx, size);
+                for start in [&figures, shown, "10 ", "… 7 "] {
+                    let ends = all.iter().filter(|t| t.0.starts_with(start)).map(|t| t.1.x).fold(0.0, f32::max);
+                    assert!((1.0..size.x).contains(&ends), "{start} at {ends} of {}", size.x);
+                }
+                let map = app.tiles.map.size[0] as f32;
+                assert!(map > 1.0 && map < size.x, "{map} of {}", size.x);
+            }
+        }
+    }
 }

@@ -300,7 +300,9 @@ impl<'a> Reader<'a> {
             let list = if a[8] == 0 {
                 content(a).to_vec()
             } else {
-                self.whole(&runs_from_record(&first, 0x20, cluster), u64_at(a, 48))?
+                // NTFS allows no more; a damaged number would ask for more memory than there is
+                let len = Some(u64_at(a, 48)).filter(|&len| len <= 256 << 10)?;
+                self.whole(&runs_from_record(&first, 0x20, cluster), len)?
             };
             let mut at = 0;
             while u16_at(&list, at + 4) >= 24 {
@@ -416,7 +418,8 @@ impl Table {
         let mut v = NTFS_VOLUME_DATA_BUFFER::default();
         ioctl(&volume, FSCTL_GET_NTFS_VOLUME_DATA, &(), &mut v).map_err(|e| e.to_string())?;
         let (cluster, size) = (v.BytesPerCluster as u64, v.BytesPerFileRecordSegment as u64);
-        if size < 512 || cluster < size || !cluster.is_multiple_of(size) {
+        // no NTFS has larger records, and `Reader::record` has room for just these
+        if !(512..=4096).contains(&size) || cluster < size || !cluster.is_multiple_of(size) {
             return Err(format!("clusters of {cluster}, records of {size} bytes"));
         }
         let disk = Reader::new(&volume).map_err(|e| e.to_string())?;
@@ -770,7 +773,7 @@ mod tests {
             drop(tree);
             for _ in 0..2 {
                 let since = std::time::Instant::now();
-                let tree = crate::walk::folders(&format!("{letter}:\\"), &Progress::default()).unwrap();
+                let tree = crate::scan::scan(&format!("{letter}:\\"), false, &Progress::default()).unwrap().0;
                 println!(
                     "{letter}: folders {} ms, (files, folders, MB) {:?}",
                     since.elapsed().as_millis(),
@@ -823,6 +826,13 @@ mod tests {
         let f = File::open(&file).unwrap();
         let runs = [(0, 0, 8192)];
         assert_eq!(Reader::new(&f).unwrap().bitmap(&runs, 8, 1024, 4096), Some(vec![0b11]));
+        // a list that claims to be larger than any memory: 0x7FFFFFFF clusters
+        outside.truncate(56);
+        outside[40..48].copy_from_slice(&(1u64 << 42).to_le_bytes());
+        outside.extend([0x14, 0xFF, 0xFF, 0xFF, 0x7F, 3, 0]);
+        disk[..1024].copy_from_slice(&Rec::new(1, 0).attr(0x20, &outside).done());
+        std::fs::write(&file, &disk).unwrap();
+        assert_eq!(Reader::new(&f).unwrap().bitmap(&runs, 8, 1024, 4096), None);
         drop(f);
         std::fs::remove_file(&file).unwrap();
     }
