@@ -71,7 +71,7 @@ platzwart update        # neueste Version installieren
 ## Gut zu wissen
 
 - **Dateien** listet die größten Dateien auf und sucht nach Namen, auch mit `*` und `?`.
-- **Duplikate** vergleicht den Inhalt, nicht nur Name und Größe. Bliebe von einer Gruppe keine Datei übrig, warnt das Programm vor dem Löschen. Nach einer Suche gilt das in jeder Ansicht, auch für ganze Ordner.
+- **Duplikate** vergleicht den Inhalt, nicht nur Name und Größe. Bliebe von einer gefundenen Gruppe keine Datei übrig, warnt das Programm vor dem Löschen und fragt nach, auch wenn die Nachfrage beim Papierkorb abgeschaltet ist. Das gilt in jeder Ansicht und für ganze Ordner, so lange, bis Sie alles neu einlesen. Hat sich eine gefundene Datei oder die Kopie, die bleiben soll, seit dem Einlesen geändert, wird sie nicht gelöscht, auch nicht mit ihrem Ordner.
 - Systemordner und ganze Laufwerke lassen sich nicht aus Versehen löschen.
 - Ordner, die nicht lesbar waren, fehlen in der Summe. Wie viele es sind, steht oben im Fenster und unter der Liste im Terminal. Bei ganzen Laufwerken nennt das Fenster statt der Anzahl die Größe, sobald mehr als ein Hundertstel fehlt.
 - **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur zu GitHub: beim Start, um nach Updates zu suchen (nach einer gelungenen Suche erst nach sechs Stunden wieder), und wenn Sie Updates oder Neuerungen laden. GitHub sieht dabei die IP-Adresse und die Programmversion. Die Suche lässt sich unter **Hilfe → Über** abschalten, im Terminal mit der Taste `?`. Der Schalter gilt für beide. Außerdem geht es mit der Umgebungsvariable `PLATZWART_NO_UPDATE_CHECK=1`.
