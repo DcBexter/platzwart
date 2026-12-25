@@ -236,7 +236,7 @@ impl Tui {
                     self.find_dups();
                 }
                 let locked = self.drives.iter().any(|d| d.path == s.path && d.wants_admin());
-                if locked && !sys::is_admin() {
+                if locked && !sys::is_admin() && self.note.is_empty() {
                     self.note = t(
                         "In einem Terminal mit Administratorrechten werden auch gesperrte Ordner gelesen.",
                         "In a terminal with administrator rights, locked folders are read too.",
@@ -1243,6 +1243,26 @@ mod tests {
             term.draw(|f| s.draw(f)).unwrap();
             s.about = None;
         }
+    }
+
+    /// What the program said at the start is still there after the first drive was read.
+    #[test]
+    fn a_hint_takes_the_place_of_no_message() {
+        let dir = std::env::temp_dir().join(format!("platzwart-tui-hinweis-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for said in ["", "Einstellungen nicht geladen"] {
+            let path = sys::tidy(dir.to_str().unwrap());
+            let mut s = Tui::new(Some(path.clone()), Show::Folders);
+            // a folder in the place of a whole drive
+            s.drives_rx = None;
+            s.drives =
+                vec![Drive { path, label: String::new(), system: "NTFS".into(), total: 9, free: 1, local: true }];
+            s.note = said.into();
+            settle(&mut s);
+            let hint = said.is_empty() && cfg!(windows) && !sys::is_admin();
+            assert!(if hint { s.note.contains("Administratorrechten") } else { s.note == said }, "{said}: {}", s.note);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
