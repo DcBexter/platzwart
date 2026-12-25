@@ -48,6 +48,8 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write # legt Tag und Release an
+      id-token: write # unterschreiben, woher jede Datei stammt
+      attestations: write # und diesen Nachweis ablegen
     uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@dd46b902b3f6edef7cf5cac56d61352e86810c08 # v0.4.12
     with:
       name: Platzwart
