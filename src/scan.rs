@@ -217,19 +217,23 @@ mod tests {
             free,
             local: path == "C",
         };
+        let list = |all: Vec<Drive>| {
+            let all: Vec<String> = all.iter().map(|d| format!("{}{}", d.path, d.free)).collect();
+            all.join(" ")
+        };
         let look = |known: &[Drive]| {
-            // Y answers late, X not in time, Z at once
-            let far = [("X", 60_000), ("Y", 300), ("Z", 0)].map(|(path, wait)| {
+            // each list that is shown lets the next one answer: first Z, then Y, and X has nothing to say
+            let (go, turns): (Vec<_>, Vec<_>) = (0..3).map(|_| mpsc::channel()).unzip();
+            let far = ["X", "Y", "Z"].into_iter().zip(turns.into_iter().rev()).map(|(path, turn)| {
                 let answer = drive(path, 2);
-                (path.to_string(), move || {
-                    std::thread::sleep(Duration::from_millis(wait));
-                    Some(answer)
-                })
+                (path.to_string(), move || turn.recv().ok().filter(|_| answer.path != "X").map(|()| answer))
             });
             let shown = std::cell::RefCell::new(Vec::new());
-            add_far(vec![drive("C", 2)], far.into(), known, Duration::from_secs(1), |all| {
-                let all: Vec<String> = all.iter().map(|d| format!("{}{}", d.path, d.free)).collect();
-                shown.borrow_mut().push(all.join(" "));
+            add_far(vec![drive("C", 2)], far.collect(), known, Duration::from_secs(60), |all| {
+                if let Some(next) = go.get(shown.borrow().len()) {
+                    next.send(()).unwrap();
+                }
+                shown.borrow_mut().push(list(all));
             });
             shown.into_inner()
         };
@@ -237,6 +241,16 @@ mod tests {
         // this computer is up to date at once, the others stay until they have answered or the time is over
         let known = [drive("C", 1), drive("X", 1), drive("Y", 1), drive("Z", 1), drive("W", 1)];
         assert_eq!(look(&known), ["C2 X1 Y1 Z1", "C2 X1 Y1 Z2", "C2 X1 Y2 Z2", "C2 Y2 Z2"]);
+        // one that does not answer at all is given up after the time
+        let silent = || {
+            std::thread::sleep(Duration::from_secs(600));
+            None
+        };
+        let shown = std::cell::RefCell::new(Vec::new());
+        add_far(vec![drive("C", 2)], vec![("X".into(), silent)], &known, Duration::from_millis(50), |all| {
+            shown.borrow_mut().push(list(all));
+        });
+        assert_eq!(shown.into_inner(), ["C2 X1", "C2"]);
     }
 
     /// What marks a folder must not get lost when it alone is read again.
