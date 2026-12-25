@@ -484,33 +484,45 @@ impl App {
         let rows = std::mem::take(&mut self.rows);
         let (sel, cur, open, acts, colors) = (&self.sel, self.cur, &self.open, &mut self.acts, &self.colors);
         let widths = self.widths.entry("folders").or_default();
-        let sort = table(ui, "folders", &cols, widths, Some(self.sort), rows.len(), to, |ui, i, cells, r| {
-            let (id, deep) = rows[i];
-            let (kids, dir) = (!tree.kids(id).is_empty(), tree.node(id).is_dir());
-            if tree.node(id).is(DENIED) && r.hover_pos().is_some_and(|m| mark_place(cells[0]).contains(m)) {
-                r.clone().on_hover_text(t(
-                    "Nicht lesbar: Was darin liegt, fehlt ganz oder teilweise in der Summe.",
-                    "Not readable: all or some of what is in there is missing from the sum.",
-                ));
-            }
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), tree.name(id)));
-            paint_row(ui, r, sel.contains(&id), id == cur);
-            let x = cells[0].left() + 4.0 + deep as f32 * 16.0;
-            let weak = weak(ui, sel.contains(&id));
-            if kids {
-                paint_caret(ui, cells[0], x, open.contains(&id), weak);
-            }
-            folder_row(ui, tree, id, cells, x + ARROW, weak, colors);
-            let on_arrow = kids && r.interact_pointer_pos().is_some_and(|m| (x..x + ARROW).contains(&m.x));
-            if r.clicked() && on_arrow {
-                acts.push(Act::Toggle(id));
-            } else if r.double_clicked() {
-                acts.push(if dir { Act::Toggle(id) } else { Act::Open });
-            } else if r.clicked() {
-                acts.push(Act::Pick(id, ui.input(|i| i.modifiers)));
-            }
-            row_menu(r, acts, sel, id, can_go_in(tree, id));
-        });
+        let sort = table(
+            ui,
+            "folders",
+            &cols,
+            widths,
+            Some(self.sort),
+            rows.len(),
+            to,
+            Some(&|i| rows[i].0 == cur),
+            |ui, i, cells, r| {
+                let (id, deep) = rows[i];
+                let (kids, dir) = (!tree.kids(id).is_empty(), tree.node(id).is_dir());
+                if tree.node(id).is(DENIED) && r.hover_pos().is_some_and(|m| mark_place(cells[0]).contains(m)) {
+                    r.clone().on_hover_text(t(
+                        "Nicht lesbar: Was darin liegt, fehlt ganz oder teilweise in der Summe.",
+                        "Not readable: all or some of what is in there is missing from the sum.",
+                    ));
+                }
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), tree.name(id)));
+                paint_row(ui, r, sel.contains(&id), id == cur);
+                let x = cells[0].left() + 4.0 + deep as f32 * 16.0;
+                let weak = weak(ui, sel.contains(&id));
+                if kids {
+                    paint_caret(ui, cells[0], x, open.contains(&id), weak);
+                }
+                folder_row(ui, tree, id, cells, x + ARROW, weak, colors);
+                let on_arrow = kids && r.interact_pointer_pos().is_some_and(|m| (x..x + ARROW).contains(&m.x));
+                if r.clicked() && on_arrow {
+                    acts.push(Act::Toggle(id));
+                } else if r.double_clicked() {
+                    acts.push(if dir { Act::Toggle(id) } else { Act::Open });
+                } else if r.clicked() {
+                    acts.push(Act::Pick(id, ui.input(|i| i.modifiers)));
+                } else if r.gained_focus() && id != cur {
+                    acts.push(Act::Reach(id));
+                }
+                row_menu(r, acts, sel, id, can_go_in(tree, id));
+            },
+        );
         self.rows = rows;
         if let Some(s) = sort {
             (self.sort, self.rows_stale) = (s, true);
@@ -557,9 +569,10 @@ impl App {
         let now = Sort { by: BY.iter().position(|&b| b == self.files.sort.by).unwrap_or(3), up: self.files.sort.up };
         let (sel, cur, acts, colors) = (&self.sel, self.cur, &mut self.acts, &self.colors);
         let widths = self.widths.entry("files").or_default();
-        let sort = table(ui, "files", &cols, widths, Some(now), ids.len(), to, |ui, i, cells, r| {
-            file_row(ui, tree, ids[i], cells, r, sel, cur, colors, acts);
-        });
+        let sort =
+            table(ui, "files", &cols, widths, Some(now), ids.len(), to, Some(&|i| ids[i] == cur), |ui, i, cells, r| {
+                file_row(ui, tree, ids[i], cells, r, sel, cur, colors, acts);
+            });
         self.files.ids = ids;
         if let Some(s) = sort.filter(|s| BY[s.by] != usize::MAX) {
             self.files.sort = Sort { by: BY[s.by], up: s.up };
@@ -638,20 +651,27 @@ impl App {
             std::mem::take(&mut self.scroll_to_cur).then(|| lines.iter().position(|&l| l == Ok(self.cur))).flatten();
         let (sel, cur, acts, colors) = (&self.sel, self.cur, &mut self.acts, &self.colors);
         let widths = self.widths.entry("files").or_default();
-        table(ui, "dups", &cols, widths, None, lines.len(), to, |ui, i, cells, r| match lines[i] {
-            Ok(id) => file_row(ui, tree, id, cells, r, sel, cur, colors, acts),
-            Err(g) => {
-                let g = &groups[g];
-                ui.painter().rect_filled(r.rect, 4.0, p.card);
-                let text =
-                    format!("{} × {} · {} {}", g.ids.len(), bytes(g.size), bytes(g.spare()), t("zu viel", "to spare"));
-                ui.painter().text(
-                    r.rect.left_center() + vec2(8.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    text,
-                    bold(13.0),
-                    ui.visuals().text_color(),
-                );
+        table(ui, "dups", &cols, widths, None, lines.len(), to, Some(&|i| lines[i] == Ok(cur)), |ui, i, cells, r| {
+            match lines[i] {
+                Ok(id) => file_row(ui, tree, id, cells, r, sel, cur, colors, acts),
+                Err(g) => {
+                    let g = &groups[g];
+                    ui.painter().rect_filled(r.rect, 4.0, p.card);
+                    let text = format!(
+                        "{} × {} · {} {}",
+                        g.ids.len(),
+                        bytes(g.size),
+                        bytes(g.spare()),
+                        t("zu viel", "to spare")
+                    );
+                    ui.painter().text(
+                        r.rect.left_center() + vec2(8.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        text,
+                        bold(13.0),
+                        ui.visuals().text_color(),
+                    );
+                }
             }
         });
     }
@@ -673,7 +693,7 @@ impl App {
         let all = tree.node(tree.root).alloc.max(1) as f64;
         let (types, colors, only, acts) = (&self.types, &self.colors, self.only, &mut self.acts);
         let widths = self.widths.entry("types").or_default();
-        table(ui, "types", &cols, widths, None, types.len(), None, |ui, i, cells, r| {
+        table(ui, "types", &cols, widths, None, types.len(), None, None, |ui, i, cells, r| {
             let id = types[i];
             let e = &tree.exts[id as usize];
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, only == Some(id), ext_name(tree, id)));
@@ -739,7 +759,8 @@ impl App {
 
     fn map(&mut self, ui: &mut Ui, tree: &Arc<Tree>) {
         ui.horizontal(|ui| self.way(ui, tree));
-        let (area, r) = ui.allocate_exact_size(ui.available_size().max(vec2(1.0, 1.0)), Sense::click());
+        // only for the mouse, everything on it is in the list too
+        let (area, r) = ui.allocate_exact_size(ui.available_size().max(vec2(1.0, 1.0)), Sense::CLICK);
         let scale = ui.ctx().pixels_per_point();
         let (w, h) = ((area.width() * scale).round() as usize, (area.height() * scale).round() as usize);
         self.make_map(ui.ctx(), w, h, scale, ui.visuals().dark_mode);
@@ -961,9 +982,10 @@ fn tab_button(ui: &mut Ui, name: &str, on: bool) -> bool {
     let g = ui.painter().layout_no_wrap(name.into(), if on { bold(14.0) } else { FontId::proportional(14.0) }, color);
     let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 28.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, name));
-    if r.hovered() || r.has_focus() {
+    if r.hovered() {
         ui.painter().rect_filled(rect, 5.0, p.hover);
     }
+    ring(ui, &r);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
     if on {
         let line =
@@ -1044,6 +1066,22 @@ fn row_menu(r: &Response, acts: &mut Vec<Act>, sel: &std::collections::BTreeSet<
         acts.push(Act::Pick(id, egui::Modifiers::NONE));
     }
     context_menu(r, |ui| entry_menu(ui, acts, true, dir.then_some(id)));
+}
+
+/// Shows where the keyboard is.
+fn ring(ui: &Ui, r: &Response) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(1.5, pal(ui).accent), StrokeKind::Inside);
+    }
+}
+
+fn row_key() -> egui::Id {
+    egui::Id::unique("row with the keyboard")
+}
+
+/// The row of a list that had the keyboard last.
+pub fn row_focus(ctx: &egui::Context) -> Option<egui::Id> {
+    ctx.data(|d| d.get_temp(row_key()))
 }
 
 fn paint_row(ui: &Ui, r: &Response, chosen: bool, current: bool) {
@@ -1194,6 +1232,8 @@ fn file_row(
         acts.push(Act::Open);
     } else if r.clicked() {
         acts.push(Act::Pick(id, ui.input(|i| i.modifiers)));
+    } else if r.gained_focus() && id != cur {
+        acts.push(Act::Reach(id));
     }
     if r.secondary_clicked() && !sel.contains(&id) {
         acts.push(Act::Pick(id, egui::Modifiers::NONE));
@@ -1218,6 +1258,7 @@ fn head_cell(ui: &Ui, id: &str, i: usize, c: Rect, col: &Col, sort: Option<Sort>
         if r.hovered() {
             ui.painter().rect_filled(c, 4.0, p.hover);
         }
+        ring(ui, &r);
     }
     let paint = ui.painter().with_clip_rect(c);
     let (mut color, mut end) = (p.weak, 6.0);
@@ -1244,8 +1285,9 @@ fn head_cell(ui: &Ui, id: &str, i: usize, c: Rect, col: &Col, sort: Option<Sort>
 fn edge(ui: &Ui, id: &str, i: usize, c: Rect) -> Option<f32> {
     let p = pal(ui);
     let grip = Rect::from_center_size(c.left_center(), vec2(7.0, c.height()));
+    // only for the mouse, Tab does not stop there
     let e = ui
-        .interact(grip, ui.scope_id().with((id, "edge", i)), Sense::drag())
+        .interact(grip, ui.scope_id().with((id, "edge", i)), Sense::DRAG)
         .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     let color = if e.hovered() || e.dragged() { p.accent } else { p.line };
     ui.painter().vline(c.left(), c.shrink2(vec2(0.0, 6.0)).y_range(), Stroke::new(1.0, color));
@@ -1268,6 +1310,7 @@ fn scroll_to(row: usize, now: f32, high: f32) -> Option<f32> {
 }
 
 /// A list with a head to sort by. Draws only the rows in sight. Returns the new order after a click on the head.
+/// With `cur`, which knows the current row, Tab stops only there and the arrow keys go on; without, Tab stops at each.
 #[allow(clippy::too_many_arguments)]
 fn table(
     ui: &mut Ui,
@@ -1277,6 +1320,7 @@ fn table(
     sort: Option<Sort>,
     rows: usize,
     to: Option<usize>,
+    cur: Option<&dyn Fn(usize) -> bool>,
     mut row: impl FnMut(&mut Ui, usize, &[Rect], &Response),
 ) -> Option<Sort> {
     let p = pal(ui);
@@ -1315,11 +1359,22 @@ fn table(
     if let Some(y) = to.and_then(|at| scroll_to(at, ui.data(|d| d.get_temp(key)).unwrap_or(0.0), high)) {
         area = area.vertical_scroll_offset(y);
     }
+    let focus = ui.memory(|m| m.focused());
+    let follow = focus.is_some() && focus == row_focus(ui.ctx());
     let seen = area.show_rows(ui, ROW, rows, |ui, range| {
+        let stop = cur.map(|cur| range.clone().find(|&i| cur(i)).unwrap_or(range.start));
         for i in range {
             let (line, _) = ui.allocate_exact_size(vec2(whole, ROW), Sense::hover());
-            let r = ui.interact(line, ui.scope_id().with((id, i)), Sense::click());
+            let sense = if stop.is_none_or(|s| s == i) { Sense::click() } else { Sense::CLICK };
+            let r = ui.interact(line, ui.scope_id().with((id, i)), sense);
+            if follow && to == Some(i) {
+                r.request_focus();
+            }
+            if cur.is_some() && r.has_focus() {
+                ui.data_mut(|d| d.insert_temp(row_key(), r.id));
+            }
             row(ui, i, &cells(line.y_range()), &r);
+            ring(ui, &r);
         }
     });
     ui.data_mut(|d| d.insert_temp(key, seen.state.clamped_offset().y));
@@ -1444,6 +1499,71 @@ pub mod tests {
             }
         }
         crate::text::ENGLISH.set(false);
+    }
+
+    /// Tab stops once in the list, there the keys work as without it, and one can see where one is.
+    #[test]
+    fn the_keyboard_reaches_the_list() {
+        use egui::{Key, Modifiers};
+        let ctx = egui::Context::default();
+        let mut app = small(&ctx, "gibt es nicht");
+        let size = vec2(1280.0, 820.0);
+        let hit = |app: &mut App, key| {
+            run(app, &ctx, size, press(key, Modifiers::NONE));
+            run(app, &ctx, size, Vec::new())
+        };
+        let on_row = || ctx.memory(|m| m.focused()).is_some_and(|f| row_focus(&ctx) == Some(f));
+        let rings = |out: &egui::FullOutput| {
+            let accent = rust_bausteine::look::DARK.accent;
+            let light = rust_bausteine::look::LIGHT.accent;
+            let ring = |s: &&egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.width > 0.0 && [accent, light].contains(&r.stroke.color));
+            out.shapes.iter().filter(ring).count()
+        };
+        hit(&mut app, Key::F24);
+        app.acts.push(Act::Pick(0, Modifiers::NONE));
+        assert_eq!(rings(&hit(&mut app, Key::F24)), 0);
+        let mut tabs = 0;
+        while !on_row() {
+            tabs += 1;
+            assert!(tabs < 60);
+            hit(&mut app, Key::Tab);
+        }
+        // the largest is the folder with the first copy
+        for (key, name) in [
+            (Key::ArrowDown, "Ordner"),
+            (Key::ArrowDown, "zwei.bin"),
+            (Key::ArrowUp, "Ordner"),
+            (Key::ArrowRight, "Ordner"),
+            (Key::ArrowRight, "eins.bin"),
+            (Key::ArrowLeft, "Ordner"),
+            (Key::ArrowLeft, "Ordner"),
+        ] {
+            let out = hit(&mut app, key);
+            let tree = app.tree.clone().unwrap();
+            assert_eq!((&*tree.name(app.cur), on_row(), rings(&out)), (name, true, 1), "{key:?}");
+        }
+        // faster than a picture
+        for key in [Key::ArrowDown, Key::ArrowDown, Key::ArrowUp, Key::ArrowUp, Key::Enter] {
+            run(&mut app, &ctx, size, press(key, Modifiers::NONE));
+        }
+        run(&mut app, &ctx, size, Vec::new());
+        assert!(on_row() && app.cur == 1 && app.open.contains(&1));
+        hit(&mut app, Key::Tab);
+        assert!(!on_row());
+        // with nothing chosen it takes the row where it arrives
+        app.sel.clear();
+        app.cur = NONE;
+        while !on_row() {
+            tabs += 1;
+            assert!(tabs < 120);
+            hit(&mut app, Key::Tab);
+        }
+        assert!(app.cur == 0 && app.sel.contains(&0));
+        // the button that has the keyboard is meant, not the row
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("something else")));
+        let open = app.open.clone();
+        run(&mut app, &ctx, size, press(Key::Enter, Modifiers::NONE));
+        assert_eq!(app.open, open);
     }
 
     #[test]

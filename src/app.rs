@@ -84,6 +84,8 @@ pub enum Act {
     /// select it and show it in the tree
     Reveal(u32),
     Toggle(u32),
+    /// the keyboard has come to this row of a list
+    Reach(u32),
     Open,
     Show,
     CopyPath,
@@ -778,8 +780,15 @@ impl App {
         if hit(Modifiers::NONE, Key::F5) {
             self.acts.push(Act::Rescan);
         }
-        if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+        let focus = ctx.memory(|m| m.focused());
+        let on_row = focus.is_some() && focus == crate::view::row_focus(ctx);
+        if focus.is_some() && !on_row || egui::Popup::is_any_open(ctx) {
             return;
+        }
+        let arrows = [Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight];
+        if on_row && ctx.input(|i| arrows.iter().any(|&k| i.key_pressed(k))) {
+            // they move the choice, and the keyboard goes along with it
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
         if hit(Modifiers::SHIFT, Key::Delete) {
             self.acts.push(Act::Delete { for_good: true });
@@ -905,6 +914,9 @@ impl App {
                 }
                 self.rows_stale = true;
             }
+            // what is chosen must be what the keyboard is on
+            Act::Reach(_) if self.shown().contains(&self.cur) => self.scroll_to_cur = true,
+            Act::Reach(id) => self.pick(id, Modifiers::NONE),
             Act::Open => self.in_explorer(sys::open),
             Act::Show => self.in_explorer(sys::show),
             Act::CopyPath => self.copy_path(ctx),
