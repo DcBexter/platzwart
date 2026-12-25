@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   version:
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@df42c77971927b582af11d0f4e2e8903138cc027 # v0.4.13
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@98cc50a1ec372cfca84e29cbed22a79dc3c432da # v0.4.14
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -34,7 +34,7 @@ jobs:
   pakete:
     needs: version
     if: needs.version.outputs.bauen == 'true'
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@df42c77971927b582af11d0f4e2e8903138cc027 # v0.4.13
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@98cc50a1ec372cfca84e29cbed22a79dc3c432da # v0.4.14
     with:
       version: ${{ needs.version.outputs.version }}
       name: Platzwart
@@ -50,7 +50,7 @@ jobs:
       contents: write # legt Tag und Release an
       id-token: write # unterschreiben, woher jede Datei stammt
       attestations: write # und diesen Nachweis ablegen
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@df42c77971927b582af11d0f4e2e8903138cc027 # v0.4.13
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@98cc50a1ec372cfca84e29cbed22a79dc3c432da # v0.4.14
     with:
       name: Platzwart
       tag: ${{ needs.version.outputs.tag }}
@@ -61,7 +61,7 @@ jobs:
     permissions:
       contents: write # legt den Branch mit den Neuerungen an
       pull-requests: write # öffnet dafür den PR
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@df42c77971927b582af11d0f4e2e8903138cc027 # v0.4.13
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@98cc50a1ec372cfca84e29cbed22a79dc3c432da # v0.4.14
     with:
       tag: ${{ needs.version.outputs.tag }}
     secrets:
