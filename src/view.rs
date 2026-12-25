@@ -27,6 +27,9 @@ const ARROW: f32 = 18.0;
 /// Title, width, whether it stands at the right. The first column takes what the others leave.
 type Col = (&'static str, f32, bool);
 
+/// Sign, name, what it says under the mouse, whether it can be used, colour of the sign, what it does.
+type Tool = (&'static str, &'static str, &'static str, bool, Color32, Act);
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.frame(ui);
@@ -258,87 +261,95 @@ impl App {
             let tight = ui.available_width() < TOOLS;
             // look: half a step is the least that keeps the words apart
             ui.spacing_mut().item_spacing = vec2(if tight { step::XS / 2.0 } else { step::XS }, 0.0);
-            let free = !self.busy();
-            let any = free && !self.sel.is_empty();
-            let idle = self.job.is_none();
-            let one = free && self.cur != NONE;
-            let acts = &mut self.acts;
-            let mut b = |ui: &mut Ui, sign, text, tip: &str, on, color, act: Act| {
-                if tool(ui, sign, text, tip, on, color, tight) {
-                    acts.push(act);
+            for (i, group) in self.tool_groups(ui.visuals().text_color(), p).into_iter().enumerate() {
+                if i > 0 {
+                    divider(ui, tight);
                 }
-            };
-            let normal = ui.visuals().text_color();
-            b(
-                ui,
-                icon::HOUSE,
-                t("Laufwerke", "Drives"),
-                t("Anderes Laufwerk oder anderen Ordner wählen", "Choose another drive or folder"),
-                idle,
-                normal,
-                Act::Home,
-            );
-            if self.scan.is_some() {
-                b(ui, icon::X, t("Abbrechen", "Cancel"), "", true, normal, Act::Stop);
-            } else {
-                b(ui, icon::ARROW_CLOCKWISE, t("Neu einlesen", "Read again"), "F5", free, normal, Act::Rescan);
+                for (sign, name, tip, on, color, act) in group {
+                    if tool(ui, sign, name, tip, on, color, tight) {
+                        self.acts.push(act);
+                    }
+                }
             }
-            divider(ui, tight);
-            b(
-                ui,
-                icon::TRASH,
-                t("Papierkorb", "Recycle"),
-                t("Auswahl in den Papierkorb verschieben (Entf)", "Move the selection to the recycle bin (Del)"),
-                any,
-                p.accent,
-                Act::Delete { for_good: false },
-            );
-            b(
-                ui,
-                icon::ERASER,
-                t("Löschen", "Delete"),
-                t("Auswahl endgültig löschen (Umschalt+Entf)", "Delete the selection for good (Shift+Del)"),
-                any,
-                p.danger,
-                Act::Delete { for_good: true },
-            );
-            divider(ui, tight);
-            b(ui, icon::ARROW_SQUARE_OUT, t("Öffnen", "Open"), "", one, normal, Act::Open);
-            let name = if cfg!(windows) { "Explorer" } else { t("Ordner", "Folder") };
-            b(ui, icon::FOLDER_OPEN, name, show_name(), one, normal, Act::Show);
-            b(
-                ui,
-                icon::COPY,
-                t("Pfad", "Path"),
-                t("Pfad kopieren (Strg+C)", "Copy the path (Ctrl+C)"),
-                one,
-                normal,
-                Act::CopyPath,
-            );
-            b(ui, icon::INFO, t("Eigenschaften", "Properties"), "Alt+Enter", one, normal, Act::Properties);
-            divider(ui, tight);
-            b(
-                ui,
-                icon::MAGNIFYING_GLASS_PLUS,
-                t("Vergrößern", "Zoom in"),
-                t("Nur den gewählten Ordner auf der Karte zeigen", "Show only the chosen folder on the map"),
-                one && self.set.map,
-                normal,
-                Act::Zoom(self.cur),
-            );
-            let zoomed = self.tree.as_ref().is_some_and(|t| t.root != self.tiles.root);
-            b(
-                ui,
-                icon::MAGNIFYING_GLASS_MINUS,
-                t("Verkleinern", "Zoom out"),
-                t("Eine Ebene höher (Rücktaste)", "One level up (Backspace)"),
-                zoomed && self.set.map,
-                normal,
-                Act::ZoomOut,
-            );
-            divider(ui, tight);
-            b(ui, icon::MAGNIFYING_GLASS, t("Suchen", "Search"), t("Strg+F", "Ctrl+F"), true, normal, Act::Search);
         });
+    }
+
+    /// With a line between the groups.
+    fn tool_groups(&self, normal: Color32, p: &Pal) -> [Vec<Tool>; 5] {
+        let free = !self.busy();
+        let any = free && !self.sel.is_empty();
+        let idle = self.job.is_none();
+        let one = free && self.cur != NONE;
+        let zoomed = self.tree.as_ref().is_some_and(|t| t.root != self.tiles.root);
+        let explorer = if cfg!(windows) { "Explorer" } else { t("Ordner", "Folder") };
+        let read = if self.scan.is_some() {
+            (icon::X, t("Abbrechen", "Cancel"), "", true, normal, Act::Stop)
+        } else {
+            (icon::ARROW_CLOCKWISE, t("Neu einlesen", "Read again"), "F5", free, normal, Act::Rescan)
+        };
+        [
+            vec![
+                (
+                    icon::HOUSE,
+                    t("Laufwerke", "Drives"),
+                    t("Anderes Laufwerk oder anderen Ordner wählen", "Choose another drive or folder"),
+                    idle,
+                    normal,
+                    Act::Home,
+                ),
+                read,
+            ],
+            vec![
+                (
+                    icon::TRASH,
+                    t("Papierkorb", "Recycle"),
+                    t("Auswahl in den Papierkorb verschieben (Entf)", "Move the selection to the recycle bin (Del)"),
+                    any,
+                    p.accent,
+                    Act::Delete { for_good: false },
+                ),
+                (
+                    icon::ERASER,
+                    t("Löschen", "Delete"),
+                    t("Auswahl endgültig löschen (Umschalt+Entf)", "Delete the selection for good (Shift+Del)"),
+                    any,
+                    p.danger,
+                    Act::Delete { for_good: true },
+                ),
+            ],
+            vec![
+                (icon::ARROW_SQUARE_OUT, t("Öffnen", "Open"), "", one, normal, Act::Open),
+                (icon::FOLDER_OPEN, explorer, show_name(), one, normal, Act::Show),
+                (
+                    icon::COPY,
+                    t("Pfad", "Path"),
+                    t("Pfad kopieren (Strg+C)", "Copy the path (Ctrl+C)"),
+                    one,
+                    normal,
+                    Act::CopyPath,
+                ),
+                (icon::INFO, t("Eigenschaften", "Properties"), "Alt+Enter", one, normal, Act::Properties),
+            ],
+            vec![
+                (
+                    icon::MAGNIFYING_GLASS_PLUS,
+                    t("Vergrößern", "Zoom in"),
+                    t("Nur den gewählten Ordner auf der Karte zeigen", "Show only the chosen folder on the map"),
+                    one && self.set.map,
+                    normal,
+                    Act::Zoom(self.cur),
+                ),
+                (
+                    icon::MAGNIFYING_GLASS_MINUS,
+                    t("Verkleinern", "Zoom out"),
+                    t("Eine Ebene höher (Rücktaste)", "One level up (Backspace)"),
+                    zoomed && self.set.map,
+                    normal,
+                    Act::ZoomOut,
+                ),
+            ],
+            vec![(icon::MAGNIFYING_GLASS, t("Suchen", "Search"), t("Strg+F", "Ctrl+F"), true, normal, Act::Search)],
+        ]
     }
 
     fn summary(&mut self, ui: &mut Ui) {
@@ -346,13 +357,11 @@ impl App {
         let root = tree.node(tree.root);
         let whole = crate::scan::is_drive(&tree.path);
         let space = self.space.filter(|_| whole).map(|(total, free)| (total, free, total - free.min(total)));
-        let figures = match space {
-            Some((total, free, used)) => {
-                let (of, left) = (t("von", "of"), t("frei", "free"));
-                format!("{} {of} {} · {} {left}", bytes(used), bytes(total), bytes(free))
-            }
-            None => format!("{} · {}", bytes(root.alloc), files(root.files as u64)),
-        };
+        let figures = space.map_or_else(
+            || format!("{} · {}", bytes(root.alloc), files(root.files as u64)),
+            |(total, free, used)| space_text(total, free, used),
+        );
+        let sign = if whole { icon::HARD_DRIVE } else { icon::FOLDER };
         let unread = self.unread(root.alloc);
         let name = self.drives.iter().find(|d| whole && d.path == tree.path);
         let name = title(name.map_or(tree.path.clone(), drive_name), 15.0);
@@ -360,9 +369,7 @@ impl App {
         let took =
             format!("{} {} {took} s", count(root.files as u64 + root.dirs as u64), t("Einträge in", "entries in"));
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(if whole { icon::HARD_DRIVE } else { icon::FOLDER }).font(icons(16.0)).color(p.accent),
-            );
+            ui.label(RichText::new(sign).font(icons(16.0)).color(p.accent));
             let gap = ui.spacing().item_spacing.x;
             let beside = |text: &str| width(ui, text) + gap;
             let mut rest = beside(&figures) + unread.as_deref().map_or(0.0, beside);
@@ -383,31 +390,29 @@ impl App {
             }
             ui.label(figures);
             if let Some(text) = unread {
-                let text = RichText::new(text).color(p.warn);
-                let missing = t(
-                    "Was darin liegt, fehlt in der Summe. In der Liste tragen solche Ordner ein Schloss.",
-                    "What is in there is missing from the sum. Such folders have a lock in the list.",
-                );
-                let again = t("Als Administrator neu einlesen", "Read again as administrator");
-                if !sys::CAN_ELEVATE || self.admin {
-                    ui.label(text).on_hover_text(missing);
-                } else if ui.link(text).on_hover_text(format!("{again}\n{missing}")).clicked() {
-                    self.acts.push(Act::Admin);
-                }
+                self.unread_label(ui, text);
             }
             if timed {
-                let how = match self.way {
-                    Way::Table => t(
-                        "Direkt aus der Dateitabelle des Laufwerks gelesen",
-                        "Read straight from the file table of the drive",
-                    ),
-                    Way::Folders => t("Ordner für Ordner gelesen", "Read folder by folder"),
-                };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(took).color(p.weak)).on_hover_text(how);
+                    ui.label(RichText::new(took).color(p.weak)).on_hover_text(way_text(self.way));
                 });
             }
         });
+    }
+
+    /// Where administrator rights may help, a click asks for them.
+    fn unread_label(&mut self, ui: &mut Ui, text: String) {
+        let text = RichText::new(text).color(pal(ui).warn);
+        let missing = t(
+            "Was darin liegt, fehlt in der Summe. In der Liste tragen solche Ordner ein Schloss.",
+            "What is in there is missing from the sum. Such folders have a lock in the list.",
+        );
+        let again = t("Als Administrator neu einlesen", "Read again as administrator");
+        if !sys::CAN_ELEVATE || self.admin {
+            ui.label(text).on_hover_text(missing);
+        } else if ui.link(text).on_hover_text(format!("{again}\n{missing}")).clicked() {
+            self.acts.push(Act::Admin);
+        }
     }
 
     /// What the scan could not see; `found` is what it has seen of the drive.
@@ -517,14 +522,10 @@ impl App {
                 }
                 folder_row(ui, tree, id, cells, x + ARROW, weak, colors);
                 let on_arrow = kids && r.interact_pointer_pos().is_some_and(|m| (x..x + ARROW).contains(&m.x));
-                if r.clicked() && on_arrow {
+                if r.clicked() && on_arrow || r.double_clicked() && dir {
                     acts.push(Act::Toggle(id));
-                } else if r.double_clicked() {
-                    acts.push(if dir { Act::Toggle(id) } else { Act::Open });
-                } else if r.clicked() {
-                    acts.push(Act::Pick(id, ui.input(|i| i.modifiers)));
-                } else if r.gained_focus() && id != cur {
-                    acts.push(Act::Reach(id));
+                } else {
+                    acts.extend(row_act(ui, r, id, cur));
                 }
                 row_menu(r, acts, sel, id, can_go_in(tree, id));
             },
@@ -873,6 +874,20 @@ fn show_name() -> &'static str {
     }
 }
 
+fn space_text(total: u64, free: u64, used: u64) -> String {
+    let (of, left) = (t("von", "of"), t("frei", "free"));
+    format!("{} {of} {} · {} {left}", bytes(used), bytes(total), bytes(free))
+}
+
+fn way_text(way: Way) -> &'static str {
+    match way {
+        Way::Table => {
+            t("Direkt aus der Dateitabelle des Laufwerks gelesen", "Read straight from the file table of the drive")
+        }
+        Way::Folders => t("Ordner für Ordner gelesen", "Read folder by folder"),
+    }
+}
+
 /// True when something was changed.
 fn view_menu(ui: &mut Ui, set: &mut Settings) -> bool {
     let mut changed = false;
@@ -1059,6 +1074,17 @@ fn entry_menu(ui: &mut Ui, acts: &mut Vec<Act>, on: bool, dir: Option<u32>) {
         ui.separator();
         item(ui, acts, on, t("Auf der Karte vergrößern", "Zoom in on the map"), "", || Act::Zoom(id));
         item(ui, acts, on, t("Diesen Ordner neu einlesen", "Read this folder again"), "", || Act::RescanFolder(id));
+    }
+}
+
+/// What a click on the row asks for, or the keyboard when it arrives there.
+fn row_act(ui: &Ui, r: &Response, id: u32, cur: u32) -> Option<Act> {
+    if r.double_clicked() {
+        Some(Act::Open)
+    } else if r.clicked() {
+        Some(Act::Pick(id, ui.input(|i| i.modifiers)))
+    } else {
+        (r.gained_focus() && id != cur).then_some(Act::Reach(id))
     }
 }
 
@@ -1264,13 +1290,7 @@ fn file_row(
     for (c, s) in cells.iter().skip(2).zip([bytes(n.size), bytes(n.alloc), date(n.mtime)]) {
         right(ui, *c, s, weak);
     }
-    if r.double_clicked() {
-        acts.push(Act::Open);
-    } else if r.clicked() {
-        acts.push(Act::Pick(id, ui.input(|i| i.modifiers)));
-    } else if r.gained_focus() && id != cur {
-        acts.push(Act::Reach(id));
-    }
+    acts.extend(row_act(ui, r, id, cur));
     if r.secondary_clicked() && !sel.contains(&id) {
         acts.push(Act::Pick(id, egui::Modifiers::NONE));
     }
@@ -1350,6 +1370,19 @@ fn scroll_to(row: usize, now: f32, high: f32) -> Option<f32> {
     (y < now || y + ROW > now + high).then_some((y - high * 0.4).max(0.0))
 }
 
+/// Row `i` for the mouse and the keyboard. In a list with a current row, Tab goes only to `stop`.
+fn row_response(ui: &Ui, line: Rect, id: egui::Id, i: usize, stop: Option<usize>, take_focus: bool) -> Response {
+    let sense = if stop.is_none_or(|s| s == i) { Sense::click() } else { Sense::CLICK };
+    let r = ui.interact(line, id, sense);
+    if take_focus {
+        r.request_focus();
+    }
+    if stop.is_some() && r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(row_key(), r.id));
+    }
+    r
+}
+
 /// A list with a head to sort by. Draws only the rows in sight. Returns the new order after a click on the head.
 /// With `cur`, which knows the current row, Tab stops only there and the arrow keys go on; without, Tab stops at each.
 #[allow(clippy::too_many_arguments)]
@@ -1401,19 +1434,12 @@ fn table(
         area = area.vertical_scroll_offset(y);
     }
     let focus = ui.memory(|m| m.focused());
-    let follow = focus.is_some() && focus == row_focus(ui.ctx());
+    let follow = to.filter(|_| focus.is_some() && focus == row_focus(ui.ctx()));
     let seen = area.show_rows(ui, ROW, rows, |ui, range| {
         let stop = cur.map(|cur| range.clone().find(|&i| cur(i)).unwrap_or(range.start));
         for i in range {
             let (line, _) = ui.allocate_exact_size(vec2(whole, ROW), Sense::hover());
-            let sense = if stop.is_none_or(|s| s == i) { Sense::click() } else { Sense::CLICK };
-            let r = ui.interact(line, ui.scope_id().with((id, i)), sense);
-            if follow && to == Some(i) {
-                r.request_focus();
-            }
-            if cur.is_some() && r.has_focus() {
-                ui.data_mut(|d| d.insert_temp(row_key(), r.id));
-            }
+            let r = row_response(ui, line, ui.scope_id().with((id, i)), i, stop, follow == Some(i));
             row(ui, i, &cells(line.y_range()), &r);
             ring(ui, &r);
         }
@@ -1442,6 +1468,23 @@ pub mod tests {
 
     pub fn press(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
         vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+    }
+
+    /// Whether a row of the list has the keyboard.
+    fn on_row(ctx: &egui::Context) -> bool {
+        ctx.memory(|m| m.focused()).is_some_and(|f| row_focus(ctx) == Some(f))
+    }
+
+    fn tab_to_list(app: &mut App, ctx: &egui::Context, size: egui::Vec2) {
+        for _ in 0..60 {
+            if on_row(ctx) {
+                return;
+            }
+            run(app, ctx, size, press(egui::Key::Tab, egui::Modifiers::NONE));
+            run(app, ctx, size, Vec::new());
+            run(app, ctx, size, Vec::new());
+        }
+        panic!("Tab does not reach the list");
     }
 
     /// All texts of one picture, each with where it ends.
@@ -1484,6 +1527,14 @@ pub mod tests {
         app
     }
 
+    /// Each text with what it is cut off by. The search field has none.
+    fn shown_texts(out: &egui::FullOutput) -> impl Iterator<Item = (&egui::epaint::TextShape, Rect)> {
+        out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if !t.galley.text().is_empty() => Some((t, s.clip_rect)),
+            _ => None,
+        })
+    }
+
     /// At the least width a window can have.
     #[test]
     fn nothing_is_cut_off_in_a_narrow_window() {
@@ -1512,13 +1563,8 @@ pub mod tests {
                 }];
                 let out = run(&mut app, &ctx, size, Vec::new());
                 let mut heights = Vec::new();
-                for s in &out.shapes {
-                    let egui::Shape::Text(text) = &s.shape else { continue };
-                    // the search field
-                    if text.galley.text().is_empty() {
-                        continue;
-                    }
-                    let (r, clip, shown) = (text.visual_bounding_rect(), s.clip_rect, text.galley.text());
+                for (text, clip) in shown_texts(&out) {
+                    let (r, shown) = (text.visual_bounding_rect(), text.galley.text());
                     assert!(
                         r.right() <= clip.right().min(size.x) + 0.5 && r.left() >= clip.left() - 0.5,
                         "{tab:?}, {shown}: {r:?} in {clip:?}"
@@ -1528,15 +1574,11 @@ pub mod tests {
                     }
                 }
                 // something of the list stays
-                let row = |s: &&egui::epaint::ClippedShape| match &s.shape {
-                    egui::Shape::Text(t)
-                        if ["eins.bin", "Ordner"].contains(&t.galley.text()) && t.pos.x < 100.0 && t.pos.y > 200.0 =>
-                    {
-                        s.clip_rect.contains_rect(t.visual_bounding_rect())
-                    }
-                    _ => false,
-                };
-                assert!(tab == Tab::Files || out.shapes.iter().any(|s| row(&s)), "{tab:?}: no row in sight");
+                let row = shown_texts(&out).any(|(t, clip)| {
+                    let name = ["eins.bin", "Ordner"].contains(&t.galley.text());
+                    name && t.pos.x < 100.0 && t.pos.y > 200.0 && clip.contains_rect(t.visual_bounding_rect())
+                });
+                assert!(tab == Tab::Files || row, "{tab:?}: no row in sight");
                 assert_eq!(heights, [1, 1], "{tab:?}: the line about the drive");
             }
         }
@@ -1554,7 +1596,7 @@ pub mod tests {
             run(app, &ctx, size, press(key, Modifiers::NONE));
             run(app, &ctx, size, Vec::new())
         };
-        let on_row = || ctx.memory(|m| m.focused()).is_some_and(|f| row_focus(&ctx) == Some(f));
+        let on_row = || on_row(&ctx);
         let rings = |out: &egui::FullOutput| {
             let accent = rust_bausteine::look::DARK.accent;
             let light = rust_bausteine::look::LIGHT.accent;
@@ -1630,7 +1672,7 @@ pub mod tests {
         use egui::{Key, Modifiers};
         let ctx = egui::Context::default();
         let size = vec2(1280.0, 820.0);
-        let on_row = || ctx.memory(|m| m.focused()).is_some_and(|f| row_focus(&ctx) == Some(f));
+        let on_row = || on_row(&ctx);
         // what is no longer in the list is not chosen any more; a folder and a file from elsewhere stay so
         for (what, found, cur, chosen) in [
             ("one group more", &[&[5, 6][..], &[3, 4], &[1, 2]][..], 3, &[0, 1, 3, 5][..]),
@@ -1646,11 +1688,7 @@ pub mod tests {
             };
             app.acts.push(Act::Pick(3, Modifiers::NONE));
             hit(&mut app, Key::F24);
-            for _ in 0..60 {
-                if !on_row() {
-                    hit(&mut app, Key::Tab);
-                }
-            }
+            tab_to_list(&mut app, &ctx, size);
             assert!(on_row() && app.cur == 3, "{what}");
             app.sel.extend([0, 1, 5]);
             let (tx, rx) = std::sync::mpsc::channel();
@@ -1676,12 +1714,8 @@ pub mod tests {
             run(app, &ctx, size, Vec::new());
             run(app, &ctx, size, Vec::new());
         };
-        let on_row = || ctx.memory(|m| m.focused()).is_some_and(|f| row_focus(&ctx) == Some(f));
-        for _ in 0..60 {
-            if !on_row() {
-                hit(&mut app, Key::Tab, Modifiers::NONE);
-            }
-        }
+        let on_row = || on_row(&ctx);
+        tab_to_list(&mut app, &ctx, size);
         hit(&mut app, Key::ArrowDown, Modifiers::NONE);
         // Enter is on "Cancel" when deleting for good
         for no in [Key::Escape, Key::Enter] {
@@ -1697,10 +1731,23 @@ pub mod tests {
         hit(&mut app, Key::F24, Modifiers::NONE);
         hit(&mut app, Key::Enter, Modifiers::NONE);
         assert!(app.dialog.is_none() && on_row() && app.cur == 1);
+    }
 
-        // deleting in each of the lists, where it works and where it does not
-        for (tab, gone) in [Tab::Folders, Tab::Files, Tab::Dups].into_iter().flat_map(|tab| [(tab, false), (tab, true)])
-        {
+    /// In each of the lists, where it works and where it does not; `now` is the row it is on then.
+    #[test]
+    fn the_keyboard_stays_in_the_list_after_deleting() {
+        use egui::{Key, Modifiers};
+        let ctx = egui::Context::default();
+        let size = vec2(1280.0, 820.0);
+        let on_row = || on_row(&ctx);
+        for (tab, gone, now) in [
+            (Tab::Folders, false, 3),
+            (Tab::Folders, true, 3),
+            (Tab::Files, false, 2),
+            (Tab::Files, true, 3),
+            (Tab::Dups, false, 2),
+            (Tab::Dups, true, 3),
+        ] {
             let mut app = small(&ctx, "gibt es nicht");
             app.tree = Some(Arc::new(six_files(&[&[1, 2, 3, 4]])));
             (app.tab, app.files.stale, app.rows_stale) = (tab, true, true);
@@ -1718,8 +1765,7 @@ pub mod tests {
             hit(&mut app, Key::F24, Modifiers::NONE);
             app.acts.push(Act::Pick(2, Modifiers::NONE));
             app.scroll_to_cur = true;
-            let row = row_focus(&ctx).unwrap();
-            ctx.memory_mut(|m| m.request_focus(row));
+            tab_to_list(&mut app, &ctx, size);
             hit(&mut app, Key::F24, Modifiers::NONE);
             assert!(on_row(), "{tab:?}");
             hit(&mut app, Key::Delete, Modifiers::SHIFT);
@@ -1740,7 +1786,6 @@ pub mod tests {
             hit(&mut app, Key::F24, Modifiers::NONE);
             assert_eq!(app.dialog.is_some(), !gone);
             hit(&mut app, if gone { Key::F24 } else { Key::Enter }, Modifiers::NONE);
-            let now = if gone || tab == Tab::Folders { 3 } else { 2 };
             assert!(app.dialog.is_none() && on_row() && app.cur == now, "{tab:?} {gone} {}", app.cur);
             // and the arrow goes on from there
             hit(&mut app, Key::ArrowDown, Modifiers::NONE);
