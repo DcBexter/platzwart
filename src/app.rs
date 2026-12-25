@@ -39,6 +39,7 @@ pub enum Act {
     Home,
     Admin,
     Pick(u32, Modifiers),
+    SortDups(Sort),
     /// select it and show it in the tree
     Reveal(u32),
     Toggle(u32),
@@ -178,6 +179,7 @@ pub struct App {
     pub dups_in: u32,
     /// the folder in which those that are shown were found
     pub dups_of: u32,
+    pub dups_sort: Sort,
     /// the folders to choose from, while the menu for it is open
     pub spare: Option<Vec<dups::Spare>>,
     pub job: Option<clean::Job>,
@@ -272,6 +274,7 @@ impl App {
             dups: None,
             dups_in: 0,
             dups_of: 0,
+            dups_sort: Sort::default(),
             spare: None,
             job: None,
             binned: Vec::new(),
@@ -492,6 +495,7 @@ impl App {
 
     /// The tree is a different one now: everything made from it is made again.
     fn changed(&mut self, ctx: &egui::Context) {
+        self.keep_dups_sorted();
         let Some(tree) = &self.tree else { return };
         self.sel.retain(|&i| !tree.node(i).is(GONE));
         if self.cur != NONE && tree.node(self.cur).is(GONE) {
@@ -572,6 +576,32 @@ impl App {
             sort_ids(&tree, &mut ids, sort);
             (ids, found, alloc)
         }));
+    }
+
+    /// New groups come sorted by what they bring.
+    fn keep_dups_sorted(&mut self) {
+        if self.dups_sort != Sort::default() {
+            self.sort_dups();
+        }
+    }
+
+    /// Sorts the files of each group, and the groups by their first file. By what they take up, a group counts with
+    /// what deleting all but one would bring.
+    fn sort_dups(&mut self) {
+        let (s, Some(tree)) = (self.dups_sort, &mut self.tree) else { return };
+        let tree = Arc::make_mut(tree);
+        let Some(mut groups) = tree.groups.take() else { return };
+        if s.by == Sort::default().by {
+            groups.iter_mut().for_each(|g| g.ids.sort_unstable());
+            dups::in_order(&mut groups);
+            if s.up {
+                groups.reverse();
+            }
+        } else {
+            groups.iter_mut().for_each(|g| g.ids.sort_unstable_by(|&a, &b| compare(tree, a, b, s)));
+            groups.par_sort_unstable_by(|a, b| compare(tree, a.ids[0], b.ids[0], s));
+        }
+        tree.groups = Some(groups);
     }
 
     // ---- choosing
@@ -875,6 +905,7 @@ impl App {
             if let Some(tree) = &mut self.tree {
                 Arc::make_mut(tree).found(g);
             }
+            self.keep_dups_sorted();
             if self.tab == Tab::Dups {
                 self.leave_rows(&before);
             }
@@ -1034,6 +1065,11 @@ impl App {
             }
             Act::Admin => self.restart_as_admin(ctx),
             Act::Pick(id, m) => self.pick(id, m),
+            Act::SortDups(s) => {
+                self.dups_sort = s;
+                self.sort_dups();
+                self.stay_on_row(ctx);
+            }
             Act::Reveal(id) => {
                 self.tab = Tab::Folders;
                 self.reveal(id);

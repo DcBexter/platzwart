@@ -613,11 +613,9 @@ impl App {
             ui.add(egui::Label::new(RichText::new(text).color(p.weak)).truncate());
         });
         let cols = file_cols();
-        // the columns of this list under the numbers `compare` knows
-        const BY: [usize; 5] = [0, usize::MAX, 2, 3, 6];
         let ids = std::mem::take(&mut self.files.ids);
         let to = std::mem::take(&mut self.scroll_to_cur).then(|| ids.iter().position(|&i| i == self.cur)).flatten();
-        let now = Sort { by: BY.iter().position(|&b| b == self.files.sort.by).unwrap_or(3), up: self.files.sort.up };
+        let now = in_file_cols(self.files.sort);
         let (sel, cur, acts, colors) = (&self.sel, self.cur, &mut self.acts, &self.colors);
         let widths = self.widths.entry("files").or_default();
         let sort =
@@ -625,8 +623,8 @@ impl App {
                 file_row(ui, tree, ids[i], cells, r, sel, cur, colors, acts);
             });
         self.files.ids = ids;
-        if let Some(s) = sort.filter(|s| BY[s.by] != usize::MAX) {
-            self.files.sort = Sort { by: BY[s.by], up: s.up };
+        if let Some(s) = sort.and_then(from_file_cols) {
+            self.files.sort = s;
             self.files.stale = true;
         }
     }
@@ -687,7 +685,10 @@ impl App {
             }
             menu.response.accessible_name(name);
             let spare = g.iter().map(|g| g.spare()).sum();
-            let text = format!("{}: {} {}", place(tree, self.dups_of), bytes(spare), t("zu viel", "to spare"));
+            // the copies, without the one file of each group that stays
+            let many = files(g.iter().map(|g| g.ids.len() as u64 - 1).sum());
+            let place = place(tree, self.dups_of);
+            let text = format!("{place}: {many}, {} {}", bytes(spare), t("zu viel", "to spare"));
             // beside the button or cut, but not in a line of its own, and not when only its beginning would be left
             let room = ui.available_size_before_wrap().x;
             if room > 60.0 {
@@ -733,8 +734,17 @@ impl App {
             std::mem::take(&mut self.scroll_to_cur).then(|| lines.iter().position(|&l| l == Ok(self.cur))).flatten();
         let (sel, cur, acts, colors) = (&self.sel, self.cur, &mut self.acts, &self.colors);
         let widths = self.widths.entry("files").or_default();
-        table(ui, "dups", &cols, widths, None, lines.len(), to, Some(&|i| lines[i] == Ok(cur)), |ui, i, cells, r| {
-            match lines[i] {
+        let now = in_file_cols(self.dups_sort);
+        let sort = table(
+            ui,
+            "dups",
+            &cols,
+            widths,
+            Some(now),
+            lines.len(),
+            to,
+            Some(&|i| lines[i] == Ok(cur)),
+            |ui, i, cells, r| match lines[i] {
                 Ok(id) => file_row(ui, tree, id, cells, r, sel, cur, colors, acts),
                 Err(g) => {
                     let g = &groups[g];
@@ -755,8 +765,9 @@ impl App {
                         ui.visuals().text_color(),
                     );
                 }
-            }
-        });
+            },
+        );
+        self.acts.extend(sort.and_then(from_file_cols).map(Act::SortDups));
     }
 
     fn types(&mut self, ui: &mut Ui, tree: &Arc<Tree>) {
@@ -1377,6 +1388,17 @@ fn file_cols() -> [Col; 5] {
     ]
 }
 
+/// The columns of `file_cols` under the numbers `compare` knows. Nothing is sorted by folder.
+const FILE_BY: [usize; 5] = [0, usize::MAX, 2, 3, 6];
+
+fn in_file_cols(s: Sort) -> Sort {
+    Sort { by: FILE_BY.iter().position(|&b| b == s.by).unwrap_or(3), up: s.up }
+}
+
+fn from_file_cols(s: Sort) -> Option<Sort> {
+    Some(Sort { by: FILE_BY[s.by], up: s.up }).filter(|s| s.by != usize::MAX)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn file_row(
     ui: &mut Ui,
@@ -1866,6 +1888,54 @@ pub mod tests {
         tree
     }
 
+    #[test]
+    fn duplicates_are_sorted_by_column() {
+        let ctx = egui::Context::default();
+        let mut app = small(&ctx, "gibt es nicht");
+        let mut part = crate::tree::Part::default();
+        part.nodes.push(crate::tree::Node { flags: crate::tree::DIR, ..Default::default() });
+        // the big ones bring less, as there are only two of them
+        for (name, size) in [("m", 5), ("z", 5), ("n", 5), ("c", 8), ("b", 8)] {
+            let file = crate::tree::Node { size, alloc: size, ..Default::default() };
+            part.add(&crate::tree::tests::w(name), file);
+        }
+        let mut tree = Tree::build(part, 0, "gibt es nicht".into());
+        let found =
+            || [(5, vec![1, 2, 3]), (8, vec![4, 5])].map(|(size, ids)| crate::dups::Group { size, ids }).to_vec();
+        tree.groups = Some(found());
+        (app.tree, app.tab) = (Some(Arc::new(tree)), Tab::Dups);
+        let order = |app: &App| -> Vec<u32> {
+            app.tree.iter().flat_map(|t| t.groups.iter().flatten()).flat_map(|g| g.ids.clone()).collect()
+        };
+        let size = vec2(1280.0, 820.0);
+        for (col, wanted) in [
+            ("Name", [5, 4, 1, 3, 2]),
+            ("Name", [2, 3, 1, 4, 5]),
+            ("Größe", [4, 5, 1, 2, 3]),
+            ("Größe", [1, 2, 3, 4, 5]),
+            ("Belegt", [1, 2, 3, 4, 5]),
+            ("Belegt", [4, 5, 1, 2, 3]),
+        ] {
+            // the list lies left of the one with the types, which has a column of the same name
+            let all = texts(&mut app, &ctx, size);
+            let at = all.iter().filter(|t| t.0 == col).map(|t| t.1).min_by(|a, b| a.x.total_cmp(&b.x));
+            let pos = at.unwrap() - vec2(4.0, 4.0);
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                let click = egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+                run(&mut app, &ctx, size, vec![egui::Event::PointerMoved(pos), click]);
+            }
+            run(&mut app, &ctx, size, Vec::new());
+            assert_eq!(order(&app), wanted, "{col}");
+        }
+        // what a new search finds comes in the same order
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.dups = Some(crate::dups::Job { within: 0, p: Default::default(), rx });
+        tx.send(found()).unwrap();
+        run(&mut app, &ctx, size, Vec::new());
+        assert_eq!(order(&app), [4, 5, 1, 2, 3]);
+    }
+
     /// The rows may be others then.
     #[test]
     fn the_keyboard_stays_in_the_list_when_a_search_ends() {
@@ -2022,7 +2092,7 @@ pub mod tests {
         // neither a file of another list nor a look at it changes the folder
         assert_eq!(pick(&mut app, Tab::Dups, 3, none), 1);
         shows(&mut app, Tab::Dups, "Nur „Ordner“ durchsuchen");
-        shows(&mut app, Tab::Dups, "Überall: 40,0 GB");
+        shows(&mut app, Tab::Dups, "Überall: 1 Datei, 40,0 GB zu viel");
         // a file, a junction and several entries are no folder to search
         for id in [3, 5] {
             assert_eq!(pick(&mut app, Tab::Folders, id, none), 0);

@@ -183,7 +183,7 @@ impl Tree {
 }
 
 /// What brings the most first.
-fn in_order(groups: &mut [Group]) {
+pub fn in_order(groups: &mut [Group]) {
     groups.sort_by_key(|g| (std::cmp::Reverse(g.spare()), g.ids[0]));
 }
 
