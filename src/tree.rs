@@ -17,7 +17,7 @@ pub const JUNCTION: u8 = 4;
 pub const GONE: u8 = 8;
 /// hidden or system
 pub const HIDDEN: u8 = 16;
-/// the system did not let us look into this folder
+/// the system did not let us look into this folder, or not to its end
 pub const DENIED: u8 = 32;
 
 #[derive(Clone, Copy, Default)]

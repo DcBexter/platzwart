@@ -111,8 +111,14 @@ impl<'a> Walk<'a> {
         let mut bytes = 0;
         match read {
             Ok(entries) => {
-                // what vanishes while it is being read is left out
-                for (e, m) in entries.flatten().filter_map(|e| e.metadata().ok().map(|m| (e, m))) {
+                for e in entries {
+                    // broken off in the middle: what was found counts, but it is not all
+                    let Ok(e) = e else {
+                        l.denied.push(id);
+                        break;
+                    };
+                    // what vanishes while it is being read is left out
+                    let Ok(m) = e.metadata() else { continue };
                     let n = self.node(&e, &m, id, dev);
                     if n.is_dir() && !n.is(JUNCTION) {
                         below.push(((l.part.nodes.len() - start) as u32, e.path(), m.dev()));

@@ -405,7 +405,7 @@ fn packed_size(f: &OwnedHandle) -> Option<u64> {
     (r >= 0).then_some(c.CompressedFileSize.max(0) as u64)
 }
 
-/// False when the folder cannot be read.
+/// False when the folder cannot be read, or not to its end.
 fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_ID_FULL_DIR_INFORMATION, &[u16])) -> bool {
     let len = size_of_val(buf);
     let mut first = true;
@@ -428,7 +428,7 @@ fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_ID_FUL
             )
         };
         if r != STATUS_SUCCESS || io.Information == 0 {
-            return !first || r == STATUS_NO_MORE_FILES || r == STATUS_NO_SUCH_FILE;
+            return r == STATUS_NO_MORE_FILES || r == STATUS_NO_SUCH_FILE || r == STATUS_SUCCESS && !first;
         }
         first = false;
         let base = buf.as_ptr().cast::<u8>();
@@ -464,6 +464,24 @@ mod tests {
         let (root, links) = (t.node(t.root), t.nodes.iter().filter(|n| n.is(LINK)).count());
         assert_eq!((root.files, root.size, links), (3, 300_000, 1));
         assert!((200_000..300_000).contains(&root.alloc), "{}", root.alloc);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn breaking_off_in_the_middle_is_not_the_end() {
+        let dir = std::env::temp_dir().join(format!("platzwart-mitten-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), "").unwrap();
+        std::fs::write(dir.join("b".repeat(200)), "").unwrap();
+        let read = |bytes: usize| {
+            let open = OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&dir).unwrap();
+            let mut count = 0;
+            // Windows leaves out `.` or `..` at times, but never what lies in the folder
+            let whole = each_entry(&open.into(), &mut vec![0; bytes / 8], |_, name| count += (name[0] != 46) as u32);
+            (whole, count)
+        };
+        // in the second case there is no room for the long name
+        assert_eq!((read(BUFFER), read(256)), ((true, 2), (false, 1)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
