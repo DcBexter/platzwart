@@ -2,6 +2,7 @@
 
 mod tui;
 
+use crate::settings::{self, Settings};
 use crate::text::{self, bytes, count, decimal, files, reason, t};
 use crate::tree::{DENIED, JUNCTION, Tree};
 use crate::update::{self, TERMINAL};
@@ -250,26 +251,6 @@ impl News {
             eprintln!("\nPlatzwart {v} {text} platzwart-cli update");
         }
     }
-}
-
-/// What the terminal takes over from the settings of the window.
-#[derive(Deserialize)]
-#[serde(default)]
-struct Settings {
-    language: String,
-    no_update_look: bool,
-    /// smaller files are left out of the search for duplicates
-    dup_least: u64,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings { language: String::new(), no_update_look: false, dup_least: 1 << 20 }
-    }
-}
-
-fn settings_file() -> std::path::PathBuf {
-    sys::settings_dir().join("settings.json")
 }
 
 /// Switches looking for updates on or off, for the window too. All its other settings stay as they are.
@@ -523,12 +504,8 @@ fn run(mut args: Args, window: &Settings) -> Result<(), String> {
 pub fn main() {
     #[cfg(windows)]
     sys::only_system_libraries();
-    let window: Settings = read_json(&settings_file());
-    text::set_german(match &*window.language {
-        "de" => true,
-        "en" => false,
-        _ => sys::german(),
-    });
+    let window: Settings = read_json(&settings::file());
+    text::set_german(window.is_german());
     let only_list = !io::stdout().is_terminal() || !io::stdin().is_terminal();
     let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()), only_list);
     // an update asks the new version for this; until it has answered, the one before is still needed

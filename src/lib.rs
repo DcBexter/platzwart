@@ -10,6 +10,7 @@ mod look;
 #[cfg(windows)]
 mod mft;
 mod scan;
+mod settings;
 #[cfg_attr(windows, path = "sys_windows.rs")]
 #[cfg_attr(not(windows), path = "sys_linux.rs")]
 mod sys;

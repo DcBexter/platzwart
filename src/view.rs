@@ -1,12 +1,13 @@
 //! How the main window looks: menu, tool bar, the lists and the map of tiles.
 
-use crate::app::{Act, App, MOST_ROWS, NAME, Settings, Sort, Tab};
+use crate::app::{Act, App, MOST_ROWS, NAME, Sort, Tab};
 use crate::look::{
     Pal, bold, bytes, context_menu, count, date, decimal, files, icon, icons, menu_bar, menu_button, pal, share_color,
     step, t, title,
 };
 use crate::scan::Drive;
 use crate::scan::Way;
+use crate::settings::Settings;
 use crate::sys;
 use crate::tree::{DENIED, HIDDEN, JUNCTION, LINK, NONE, Tree};
 use crate::treemap::FREE;

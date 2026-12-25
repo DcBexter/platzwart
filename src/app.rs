@@ -2,15 +2,15 @@
 
 use crate::look::{self, Query, bytes, freed_note, t};
 use crate::scan::{self, Drive, Way};
+use crate::settings::{self, Settings};
 use crate::sys;
 use crate::tree::{DENIED, DIR, GONE, JUNCTION, NONE, Tree};
 use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
 use eframe::egui::{self, Color32, Key, Modifiers};
 use rayon::prelude::*;
-use rust_bausteine::settings::{self, Problem};
+use rust_bausteine::settings::{Problem, load, save};
 use rust_bausteine::update::Event;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
@@ -20,49 +20,6 @@ use std::time::Duration;
 pub const NAME: &str = "Platzwart";
 /// More rows than anyone scrolls through; the search finds the others.
 pub const MOST_ROWS: usize = 100_000;
-
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(default)]
-pub struct Settings {
-    /// "", "de" or "en"
-    pub language: String,
-    /// "", "dark" or "light"
-    pub theme: String,
-    pub types: bool,
-    pub map: bool,
-    pub names: bool,
-    pub free: bool,
-    /// ask Windows for administrator rights before reading a whole NTFS drive
-    pub ask_admin: bool,
-    pub ask_bin: bool,
-    /// the same as `update.off`, for the terminal and for versions before 0.4.0
-    pub no_update_look: bool,
-    #[serde(flatten)]
-    pub update: rust_bausteine::update::Settings,
-    pub dup_least: u64,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            language: String::new(),
-            theme: String::new(),
-            types: true,
-            map: true,
-            names: true,
-            free: false,
-            ask_admin: true,
-            ask_bin: true,
-            no_update_look: false,
-            update: Default::default(),
-            dup_least: 1 << 20,
-        }
-    }
-}
-
-fn settings_file() -> PathBuf {
-    sys::settings_dir().join("settings.json")
-}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -258,7 +215,7 @@ impl App {
         let (set, problem) = match &shot {
             // pictures look the same everywhere
             Some(_) => (Settings { no_update_look: true, ask_admin: false, ..Default::default() }, None),
-            None => match settings::load::<Settings>(&settings_file()) {
+            None => match load::<Settings>(&settings::file()) {
                 Ok(found) => (found.unwrap_or_default(), None),
                 Err(problem) => (Settings::default(), Some(problem)),
             },
@@ -349,11 +306,7 @@ impl App {
 
     /// Language and colours as in the settings.
     pub fn apply(&mut self, ctx: &egui::Context) {
-        look::set_german(match &*self.set.language {
-            "de" => true,
-            "en" => false,
-            _ => sys::german(),
-        });
+        look::set_german(self.set.is_german());
         ctx.set_theme(match &*self.set.theme {
             "dark" => egui::ThemePreference::Dark,
             "light" => egui::ThemePreference::Light,
@@ -366,7 +319,7 @@ impl App {
         if self.shot.is_some() {
             return;
         }
-        if let Err(e) = settings::save(&settings_file(), &self.set) {
+        if let Err(e) = save(&settings::file(), &self.set) {
             self.note = format!("{}: {e}", t("Einstellungen nicht gespeichert", "Settings not saved"));
         }
     }
@@ -492,11 +445,8 @@ impl App {
         if tree.node(self.tiles.root).is(GONE) {
             self.tiles.root = tree.root;
         }
-        if let Some(g) = &mut self.groups {
-            for g in g.iter_mut() {
-                g.ids.retain(|&i| !tree.node(i).is(GONE));
-            }
-            g.retain(|g| g.ids.len() > 1);
+        if let Some(groups) = &mut self.groups {
+            dups::without_gone(tree, groups);
         }
         let mut order: Vec<u32> = (0..tree.exts.len() as u32).filter(|&e| tree.exts[e as usize].files > 0).collect();
         order.sort_by_key(|&e| std::cmp::Reverse((tree.exts[e as usize].alloc, tree.exts[e as usize].files)));
@@ -634,14 +584,7 @@ impl App {
         if self.busy() {
             return;
         }
-        let (mut list, mut stays) = (Vec::new(), Vec::new());
-        let protected = clean::protected(&tree);
-        for i in self.chosen() {
-            match protected(i) {
-                Some(why) => stays.push((tree.path_of(i).display().to_string(), why)),
-                None => list.push(i),
-            }
-        }
+        let (list, stays) = clean::may_go(&tree, &self.chosen());
         if list.is_empty() {
             if let Some((path, why)) = stays.into_iter().next() {
                 self.tell(t("Bleibt besser stehen", "Better left alone"), format!("{path}\n{why}"), false);
@@ -650,7 +593,6 @@ impl App {
         }
         let lost = dups::lost(&tree, self.groups.as_deref().unwrap_or_default(), &list);
         if for_good || self.set.ask_bin || !stays.is_empty() || lost > 0 {
-            list.sort_by_key(|&i| std::cmp::Reverse(tree.node(i).alloc));
             self.dialog(Dialog::Delete(Question { list, stays, lost, for_good, never: !self.set.ask_bin }));
         } else {
             self.delete(ctx, list, false);

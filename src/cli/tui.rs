@@ -1,9 +1,10 @@
 //! The view for the terminal: choose a drive, walk through its folders, search, put things into the recycle bin.
 //! It uses the sixteen colours of the terminal, so that it fits light and dark ones.
 
-use super::{News, Settings, Show, bar, compared, entry_name, folder_of, harmless, is_set, largest, part, percent};
-use super::{save_no_update_look, settings_file, so_far, summary};
+use super::{News, Show, bar, compared, entry_name, folder_of, harmless, is_set, largest, part, percent};
+use super::{save_no_update_look, so_far, summary};
 use crate::scan::{self, Drive};
+use crate::settings::{self, Settings};
 use crate::text::{bytes, count, date, decimal, files, freed_note, t};
 use crate::tree::{DENIED, GONE, NONE, Tree};
 use crate::update::{self, TERMINAL};
@@ -267,10 +268,7 @@ impl Tui {
             }
             Show::Dups => {
                 let groups = self.groups.get_or_insert_default();
-                for g in groups.iter_mut() {
-                    g.ids.retain(|&i| !tree.node(i).is(GONE));
-                }
-                groups.retain(|g| g.ids.len() > 1);
+                dups::without_gone(tree, groups);
                 let all = groups.iter().enumerate().flat_map(|(at, g)| g.ids.iter().map(move |&i| (i, at)));
                 (self.rows, self.group_of) = all.take(MOST_ROWS).unzip();
             }
@@ -426,7 +424,7 @@ impl Tui {
             KeyCode::PageDown => about.top += self.high as u16,
             KeyCode::Home => about.top = 0,
             KeyCode::Char('l') => *about = About { licence: !about.licence, top: 0 },
-            KeyCode::Char('a' | ' ') => self.switch_look(&settings_file()),
+            KeyCode::Char('a' | ' ') => self.switch_look(&settings::file()),
             KeyCode::Char('s') if self.looking.is_none() => {
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || tx.send(super::look()));
@@ -527,24 +525,16 @@ impl Tui {
 
     fn ask_delete(&mut self, for_good: bool) {
         let (Some(tree), None) = (&self.tree, &self.job) else { return };
-        let mut ids: Vec<u32> = if self.show == Show::Dups && !self.marked.is_empty() {
+        let ids: Vec<u32> = if self.show == Show::Dups && !self.marked.is_empty() {
             self.marked.iter().copied().collect()
         } else {
             self.rows.get(self.at).copied().into_iter().collect()
         };
-        let (all, mut why) = (ids.len(), None);
-        let protected = clean::protected(tree);
-        ids.retain(|&i| {
-            let needed = protected(i);
-            why = why.or(needed);
-            needed.is_none()
-        });
-        drop(protected);
-        ids.sort_by_key(|&i| (std::cmp::Reverse(tree.node(i).alloc), i));
+        let (ids, stay) = clean::may_go(tree, &ids);
         if !ids.is_empty() {
-            self.ask = Some(Ask { stay: all - ids.len(), ids, for_good, seen: false });
-        } else if let Some(why) = why {
-            self.warn(why);
+            self.ask = Some(Ask { ids, stay: stay.len(), for_good, seen: false });
+        } else if let Some((_, why)) = stay.first() {
+            self.warn(*why);
         }
     }
 

@@ -6,14 +6,29 @@ use crate::text::{reason, t};
 #[cfg(windows)]
 use crate::tree::HIDDEN;
 use crate::tree::Tree;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 
+/// Of these entries those that may go, the largest first, and the paths of those that must stay, each with the reason.
+pub fn may_go(tree: &Tree, ids: &[u32]) -> (Vec<u32>, Vec<(String, &'static str)>) {
+    let (mut go, mut stay) = (Vec::new(), Vec::new());
+    let protected = protected(tree);
+    for &i in ids {
+        match protected(i) {
+            Some(why) => stay.push((tree.path_of(i).display().to_string(), why)),
+            None => go.push(i),
+        }
+    }
+    go.sort_by_key(|&i| (Reverse(tree.node(i).alloc), i));
+    (go, stay)
+}
+
 /// Says why an entry must stay, or None when it may go.
-pub fn protected(tree: &Tree) -> impl Fn(u32) -> Option<&'static str> {
+fn protected(tree: &Tree) -> impl Fn(u32) -> Option<&'static str> {
     // asked for once: with thousands of entries the list would otherwise be read as often
     #[cfg(not(windows))]
     let mounts = crate::sys::mounts();

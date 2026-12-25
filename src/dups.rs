@@ -1,7 +1,7 @@
 //! Finds files with the same content: first by size, then by their beginning, at last by all of it.
 
 use crate::scan::long_path;
-use crate::tree::{JUNCTION, LINK, Tree};
+use crate::tree::{GONE, JUNCTION, LINK, Tree};
 use crate::walk::spinning;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -44,6 +44,14 @@ pub fn lost(tree: &Tree, groups: &[Group], going: &[u32]) -> usize {
     let going: HashSet<u32> = going.iter().copied().collect();
     let goes = |&i: &u32| tree.up(i).any(|a| going.contains(&a));
     groups.iter().filter(|g| g.ids.iter().all(goes)).count()
+}
+
+/// Takes out what was deleted. A file that is left alone is no duplicate any more.
+pub fn without_gone(tree: &Tree, groups: &mut Vec<Group>) {
+    for g in groups.iter_mut() {
+        g.ids.retain(|&i| !tree.node(i).is(GONE));
+    }
+    groups.retain(|g| g.ids.len() > 1);
 }
 
 pub struct Job {
