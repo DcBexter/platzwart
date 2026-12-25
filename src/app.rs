@@ -3,7 +3,7 @@
 use crate::look::{self, Query, bytes, freed_note, t};
 use crate::scan::{self, Drive, Way};
 use crate::sys;
-use crate::tree::{DENIED, DIR, GONE, NONE, Tree};
+use crate::tree::{DENIED, DIR, GONE, JUNCTION, NONE, Tree};
 use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
 use eframe::egui::{self, Color32, Key, Modifiers};
@@ -947,6 +947,10 @@ impl App {
         let Some(tree) = self.tree.as_ref().filter(|_| !self.busy()) else { return };
         if id == tree.root {
             return self.begin(ctx, tree.path.clone());
+        }
+        // what lies behind a junction would count twice
+        if tree.node(id).is(JUNCTION) {
+            return;
         }
         self.note.clear();
         self.read_again(ctx, vec![id]);

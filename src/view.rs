@@ -511,7 +511,7 @@ impl App {
             } else if r.clicked() {
                 acts.push(Act::Pick(id, ui.input(|i| i.modifiers)));
             }
-            row_menu(r, acts, sel, id, dir);
+            row_menu(r, acts, sel, id, can_go_in(tree, id));
         });
         self.rows = rows;
         if let Some(s) = sort {
@@ -804,7 +804,7 @@ impl App {
             }
         }
         // also while the mouse is over the menu itself and so over no tile, otherwise it would close at once
-        let dir = (self.cur != NONE && tree.node(self.cur).is_dir()).then_some(self.cur);
+        let dir = Some(self.cur).filter(|&id| id != NONE && can_go_in(tree, id));
         context_menu(&r, |ui| entry_menu(ui, &mut self.acts, self.cur != NONE, dir));
     }
 
@@ -1013,6 +1013,11 @@ fn item(ui: &mut Ui, acts: &mut Vec<Act>, on: bool, name: &str, key: &str, act: 
     if ui.add_enabled(on, egui::Button::new(name).shortcut_text(key)).clicked() {
         acts.push(act());
     }
+}
+
+/// A folder with contents of its own. What a junction leads to is counted where it lies.
+fn can_go_in(tree: &Tree, id: u32) -> bool {
+    tree.node(id).is_dir() && !tree.node(id).is(JUNCTION)
 }
 
 /// What can be done with the chosen entries; `dir` is the folder that was clicked.
@@ -1435,6 +1440,19 @@ pub mod tests {
             }
         }
         crate::text::ENGLISH.set(false);
+    }
+
+    #[test]
+    fn a_junction_is_not_read() {
+        let ctx = egui::Context::default();
+        let mut app = small(&ctx, "gibt es nicht");
+        for (name, reads) in [("Verweis", false), ("Ordner", true)] {
+            let tree = app.tree.clone().unwrap();
+            let id = *tree.kids(0).iter().find(|&&k| tree.name(k) == name).unwrap();
+            app.acts.push(Act::RescanFolder(id));
+            run(&mut app, &ctx, vec2(1280.0, 820.0), Vec::new());
+            assert_eq!((app.scan.is_some(), can_go_in(&tree, id)), (reads, reads), "{name}");
+        }
     }
 
     #[test]
