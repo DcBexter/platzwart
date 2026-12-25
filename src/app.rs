@@ -505,6 +505,7 @@ impl App {
         }
         let (query, only, sort) = (self.files.query.clone(), self.files.only, self.files.sort);
         self.files.rx = Some(background(ctx, move || {
+                self.stay_on_row(ctx);
             let q = Query::new(&query);
             let mut ids: Vec<u32> = tree
                 .files()
@@ -575,6 +576,12 @@ impl App {
         let inside = |i| !dirs.is_empty() && tree.up(i).skip(1).any(|a| dirs.contains(&a));
         self.sel.iter().copied().filter(|&i| !inside(i)).collect()
     }
+    /// When the keyboard is on a row, it goes to the current one, wherever that is by now.
+    pub fn stay_on_row(&mut self, ctx: &egui::Context) {
+        let focus = ctx.memory(|m| m.focused());
+        self.scroll_to_cur |= focus.is_some() && focus == crate::view::row_focus(ctx);
+    }
+
 
     fn cur_path(&self) -> Option<PathBuf> {
         self.tree.as_ref().filter(|_| self.cur != NONE).map(|t| t.path_of(self.cur))
@@ -611,12 +618,14 @@ impl App {
     fn deleted(&mut self, ctx: &egui::Context, done: Vec<clean::Done>, for_good: bool) {
         let Some(tree) = &mut self.tree else { return };
         let tree = Arc::make_mut(tree);
-        // the row that moves up takes the place of the deleted one
         let ids: HashSet<u32> = done.iter().map(|d| d.id).collect();
-        let below = self.rows.iter().map(|r| r.0).skip_while(|&i| i != self.cur);
-        let next = below.into_iter().find(|&i| !tree.up(i).any(|a| ids.contains(&a)));
+        let stays = |i: &u32| !tree.up(*i).any(|a| ids.contains(&a));
+        let (below, above): (Vec<u32>, Vec<u32>) =
+            (below.into_iter().filter(stays).collect(), rows.into_iter().rev().filter(stays).collect());
         let (mut gone, mut freed, mut bad, mut again) = (Vec::new(), 0, Vec::new(), Vec::new());
         let denied = done.iter().any(|d| d.denied);
+        let mut rows = self.shown();
+        let below = rows.split_off(rows.iter().position(|&i| i == self.cur).unwrap_or(rows.len()));
         for d in done {
             if d.gone {
                 freed += tree.node(d.id).alloc;
@@ -634,8 +643,16 @@ impl App {
         tree.remove(&gone);
         self.sel.clear();
         self.changed(ctx);
-        if let Some(i) = next.filter(|_| self.tab == Tab::Folders) {
-            self.pick(i, Modifiers::NONE);
+        // the row that moves up takes the place of the deleted one
+        if self.tab == Tab::Folders {
+            if let Some(&i) = below.first() {
+                self.pick(i, Modifiers::NONE);
+            }
+        } else if self.cur == NONE {
+            // in the other lists only the keyboard goes there, and nothing is chosen that nobody chose
+            let shown: HashSet<u32> = self.shown().into_iter().collect();
+            self.cur = below.into_iter().chain(above).find(|i| shown.contains(i)).unwrap_or(NONE);
+            self.anchor = self.cur;
         }
         if !gone.is_empty() {
             self.note = freed_note(gone.len() as u64, freed, for_good);
@@ -645,6 +662,7 @@ impl App {
         if !bad.is_empty() {
             if sys::CAN_ELEVATE && !self.admin && denied {
                 bad.push(
+        self.stay_on_row(ctx);
                     t(
                         "Mit Administratorrechten klappt es vielleicht: Datei → Als Administrator neu starten.",
                         "It may work with administrator rights: File → Restart as administrator.",

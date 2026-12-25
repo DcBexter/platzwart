@@ -1634,6 +1634,71 @@ pub mod tests {
             hit(&mut app, no, Modifiers::NONE);
             assert!(app.dialog.is_none() && on_row() && app.cur == 1 && app.job.is_none(), "{no:?}");
         }
+        // one message takes the place of the other
+        app.tell("eins", "x", true);
+        hit(&mut app, Key::F24, Modifiers::NONE);
+        app.tell("zwei", "x", true);
+        hit(&mut app, Key::F24, Modifiers::NONE);
+        hit(&mut app, Key::Enter, Modifiers::NONE);
+        assert!(app.dialog.is_none() && on_row() && app.cur == 1);
+
+        // deleting in each of the lists, where it works and where it does not
+        for (tab, gone) in [Tab::Folders, Tab::Files, Tab::Dups].into_iter().flat_map(|tab| [(tab, false), (tab, true)])
+        {
+            let mut app = small(&ctx, "gibt es nicht");
+            // four alike
+            let mut part = crate::tree::Part::default();
+            part.nodes.push(crate::tree::Node { flags: crate::tree::DIR, ..Default::default() });
+            for name in ["a", "b", "c", "d"] {
+                let file = crate::tree::Node { size: 9, alloc: 9, ..Default::default() };
+                part.add(&crate::tree::tests::w(name), file);
+            }
+            let mut tree = Tree::build(part, 0, "gibt es nicht".into());
+            tree.groups = Some(vec![crate::dups::Group { size: 9, ids: vec![1, 2, 3, 4] }]);
+            app.tree = Some(Arc::new(tree));
+            (app.tab, app.files.stale, app.rows_stale) = (tab, true, true);
+            let hit = |app: &mut App, key, modifiers| {
+                run(app, &ctx, size, press(key, modifiers));
+                // the list of the files comes from a thread
+                let gone = |app: &App| app.tree.as_ref().unwrap().node(2).is(crate::tree::GONE);
+                while tab == Tab::Files && (app.files.ids.is_empty() || gone(app) && app.files.ids.contains(&2)) {
+                    run(app, &ctx, size, Vec::new());
+                }
+                for _ in 0..3 {
+                    run(app, &ctx, size, Vec::new());
+                }
+            };
+            hit(&mut app, Key::F24, Modifiers::NONE);
+            app.acts.push(Act::Pick(2, Modifiers::NONE));
+            app.scroll_to_cur = true;
+            let row = row_focus(&ctx).unwrap();
+            ctx.memory_mut(|m| m.request_focus(row));
+            hit(&mut app, Key::F24, Modifiers::NONE);
+            assert!(on_row(), "{tab:?}");
+            hit(&mut app, Key::Delete, Modifiers::SHIFT);
+            assert!(app.dialog.is_some() && !on_row());
+            let Some(crate::app::Dialog::Delete(q)) = app.dialog.take() else { panic!() };
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.job = Some(crate::clean::Job {
+                rx,
+                at: Default::default(),
+                stop: Default::default(),
+                count: 1,
+                for_good: q.for_good,
+            });
+            hit(&mut app, Key::F24, Modifiers::NONE);
+            let error = (!gone).then(|| "x".into());
+            tx.send(vec![crate::clean::Done { id: 2, path: "b".into(), error, whole: !gone, denied: false, gone }])
+                .unwrap();
+            hit(&mut app, Key::F24, Modifiers::NONE);
+            assert_eq!(app.dialog.is_some(), !gone);
+            hit(&mut app, if gone { Key::F24 } else { Key::Enter }, Modifiers::NONE);
+            let now = if gone || tab == Tab::Folders { 3 } else { 2 };
+            assert!(app.dialog.is_none() && on_row() && app.cur == now, "{tab:?} {gone} {}", app.cur);
+            // and the arrow goes on from there
+            hit(&mut app, Key::ArrowDown, Modifiers::NONE);
+            assert!(on_row() && app.cur == now + 1, "{tab:?} {gone} {}", app.cur);
+        }
     }
 
     /// A screen reader says what the columns, the lock and the sign for the order show.

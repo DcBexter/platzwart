@@ -29,12 +29,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         // only now: in the picture that closed the dialog, nothing behind it takes the keyboard yet
         if let Some(before) = app.before_dialog.take() {
             ctx.memory_mut(|m| m.request_focus(before));
+            app.stay_on_row(ctx);
             ctx.request_repaint();
         }
         return;
     };
     let mut f = Face { close: false, fresh: std::mem::take(&mut app.fresh_dialog) };
-    if f.fresh {
+    // a second one in the place of the first has nothing of its own to go back to
+    if f.fresh && app.before_dialog.is_none() {
         app.before_dialog = ctx.memory(|m| m.focused());
     }
     let head = match &d {
