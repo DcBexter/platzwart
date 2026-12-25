@@ -6,7 +6,7 @@ use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, LINK, Node, Part, Tree};
 use rayon::slice::ParallelSliceMut;
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -197,7 +197,8 @@ thread_local! {
 pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     let root = long_path(Path::new(path));
     // a file can be opened like a folder and would look like one that is locked
-    if root.metadata().map_err(|e| reason(&e))?.is_file() {
+    let what = root.metadata().map_err(|e| reason(&e))?;
+    if what.is_file() {
         return Err(reason(&std::io::ErrorKind::NotADirectory.into()));
     }
     let open = OpenOptions::new()
@@ -230,6 +231,12 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     }
     let mut all = tree::gather(w.next.into_inner() as usize, parts);
     all.nodes[0].flags = DIR;
+    // Windows hides the top of each drive, which says nothing
+    if Path::new(path).parent().is_some()
+        && what.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+    {
+        all.nodes[0].flags |= HIDDEN;
+    }
     for d in denied {
         all.nodes[d as usize].flags |= DENIED;
     }

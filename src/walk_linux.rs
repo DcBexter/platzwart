@@ -88,6 +88,9 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     }
     let mut all = tree::gather(w.next.into_inner() as usize, parts);
     all.nodes[0].flags = DIR;
+    if Path::new(path).file_name().is_some_and(|name| name.as_bytes().starts_with(b".")) {
+        all.nodes[0].flags |= HIDDEN;
+    }
     for d in denied {
         all.nodes[d as usize].flags |= DENIED;
     }

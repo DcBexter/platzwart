@@ -185,6 +185,7 @@ fn believable(found: u64, space: Option<(u64, u64)>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::HIDDEN;
     use rayon::iter::ParallelIterator;
 
     #[cfg(windows)]
@@ -234,6 +235,27 @@ mod tests {
         // this computer is up to date at once, the others stay until they have answered or the time is over
         let known = [drive("C", 1), drive("X", 1), drive("Y", 1), drive("Z", 1), drive("W", 1)];
         assert_eq!(look(&known), ["C2 X1 Y1 Z1", "C2 X1 Y1 Z2", "C2 X1 Y2 Z2", "C2 Y2 Z2"]);
+    }
+
+    /// What marks a folder must not get lost when it alone is read again.
+    #[test]
+    fn reading_again_keeps_the_marks() {
+        let dir = std::env::temp_dir().join(format!("platzwart-marken-{}", std::process::id()));
+        let hidden = dir.join(".versteckt");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::create_dir_all(dir.join("ziel")).unwrap();
+        std::fs::write(dir.join("ziel").join("x"), vec![1; 10_000]).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("attrib").arg("+h").arg(&hidden).status().unwrap().success());
+        let read = |path: &std::path::Path| scan(path.to_str().unwrap(), false, &Progress::default()).unwrap().0;
+        let mut t = read(&dir);
+        for (path, mark) in [(hidden, HIDDEN)] {
+            let id = t.kids(t.root).iter().copied().find(|&k| t.path_of(k) == path).unwrap();
+            t.replace(id, read(&path));
+            assert!(t.node(id).is(mark), "{path:?}");
+            assert_eq!((t.node(t.root).size, t.node(t.root).files), (10_000, 1), "{path:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

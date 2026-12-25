@@ -46,7 +46,9 @@ fn mounted_in(path: &Path, mounts: Option<&[crate::sys::Mount]>) -> Option<&'sta
 
 #[cfg(windows)]
 fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
-    let name = tree.name(id).to_lowercase();
+    // that of the folder that was read is its whole path
+    let name = if id == tree.root { path.file_name().unwrap_or_default().to_string_lossy() } else { tree.name(id) };
+    let name = name.to_lowercase();
     let on_top = path.parent().is_some_and(|p| p.parent().is_none());
     if on_top && tree.node(id).is(HIDDEN) {
         if name.starts_with("$mft")
@@ -401,6 +403,35 @@ pub mod tests {
             r"D:\Windows",
         ] {
             assert!(!needed_by_windows(Path::new(p), true, var), "{p}");
+        }
+    }
+
+    /// Which of the entries `names` of a folder must stay, and at last whether that folder itself must. All are hidden.
+    #[cfg(windows)]
+    fn kept_in(path: &str, real: Option<&str>, names: &[&str]) -> Vec<bool> {
+        use crate::tree::{DIR, NONE, Node, Part, tests::w};
+        let mut part = Part::default();
+        let flags = DIR | HIDDEN;
+        part.add(&w("."), Node { parent: NONE, flags, ..Default::default() });
+        for name in names {
+            part.add(&w(name), Node { parent: 0, flags, ..Default::default() });
+        }
+        let mut tree = Tree::build(part, 0, path.into());
+        tree.real = real.map(PathBuf::from);
+        let protected = protected(&tree);
+        (1..=names.len() as u32).chain([0]).map(|id| protected(id).is_some()).collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_windows_manages_stays() {
+        let names = ["Boot", "System Volume Information", "pagefile.sys", "$MFT", "Spiele"];
+        assert_eq!(kept_in(r"Q:\", None, &names), [true, true, true, true, false, true]);
+        // the same names further down belong to someone else
+        assert_eq!(kept_in(r"Q:\Spiele", None, &names), [false; 6]);
+        // the folder itself was read
+        for name in &names[..4] {
+            assert_eq!(kept_in(&format!(r"Q:\{name}"), None, &[]), [true], "{name}");
         }
     }
 
