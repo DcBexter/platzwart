@@ -185,7 +185,7 @@ fn believable(found: u64, space: Option<(u64, u64)>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::HIDDEN;
+    use crate::tree::{HIDDEN, JUNCTION};
     use rayon::iter::ParallelIterator;
 
     #[cfg(windows)]
@@ -241,15 +241,16 @@ mod tests {
     #[test]
     fn reading_again_keeps_the_marks() {
         let dir = std::env::temp_dir().join(format!("platzwart-marken-{}", std::process::id()));
-        let hidden = dir.join(".versteckt");
+        let (hidden, link) = (dir.join(".versteckt"), dir.join("zeiger"));
         std::fs::create_dir_all(&hidden).unwrap();
         std::fs::create_dir_all(dir.join("ziel")).unwrap();
         std::fs::write(dir.join("ziel").join("x"), vec![1; 10_000]).unwrap();
+        crate::clean::tests::link(&link, &dir.join("ziel"));
         #[cfg(windows)]
         assert!(std::process::Command::new("attrib").arg("+h").arg(&hidden).status().unwrap().success());
         let read = |path: &std::path::Path| scan(path.to_str().unwrap(), false, &Progress::default()).unwrap().0;
         let mut t = read(&dir);
-        for (path, mark) in [(hidden, HIDDEN)] {
+        for (path, mark) in [(hidden, HIDDEN), (link, JUNCTION)] {
             let id = t.kids(t.root).iter().copied().find(|&k| t.path_of(k) == path).unwrap();
             t.replace(id, read(&path));
             assert!(t.node(id).is(mark), "{path:?}");

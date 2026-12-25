@@ -399,6 +399,10 @@ impl Tree {
     /// Puts a fresh scan of folder `id` in the place of what was in it. The old records stay as `GONE`.
     pub fn replace(&mut self, id: u32, new: Tree) {
         let old = *self.node(id);
+        // what it leads to belongs elsewhere and may be counted there already
+        if old.is(JUNCTION) {
+            return;
+        }
         for k in self.kids(id).to_vec() {
             self.each_below(k, &mut |n, exts| drop_node(n, exts));
         }
