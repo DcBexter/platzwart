@@ -1,4 +1,4 @@
-//! Reads folder by folder under Windows, with as many threads as the processor has.
+//! Reads folder by folder under Windows, with several threads.
 
 use crate::scan::Progress;
 use crate::text::reason;
@@ -207,7 +207,10 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
         .map_err(|e| reason(&e))?;
     let (ntfs, own, cluster) = volume_of(path);
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-    let threads = if spinning(path) { 4 } else { cpus.clamp(4, 64) };
+    // Measured with 32: from 12 on they only wait for each other within Windows. What is far away or no NTFS was not
+    // measured, and an answer over the network takes longer than any such waiting.
+    let most = if own { 12 } else { 64 };
+    let threads = if spinning(path) { 4 } else { cpus.clamp(4, most) };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;
     let w =
         Walk { p, next: AtomicU32::new(1), locals: (0..threads).map(|_| Default::default()).collect(), ntfs, cluster };
