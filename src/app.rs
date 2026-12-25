@@ -356,8 +356,8 @@ impl App {
     }
 
     fn begin(&mut self, ctx: &egui::Context, path: String) {
-        // that of a folder needs the drive to answer, and is left to the thread that reads
-        let path = if scan::is_drive(path.trim()) { sys::tidy(&path) } else { path };
+        // where it leads is left to the thread that reads: a drive may not answer
+        let path = sys::plain(&path);
         let ask = sys::CAN_ELEVATE && !self.admin && self.set.ask_admin && scan::is_drive(&path);
         let ask = ask && self.drive_of(&path).is_some_and(|d| d.wants_admin());
         if ask && sys::start_as_admin(Some(&path)) {
@@ -1170,6 +1170,21 @@ mod tests {
         let there = dir.join("a").exists();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(there);
+    }
+
+    /// Only then Windows can be asked for rights, and with a quote in the path never.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_is_known_however_it_is_written() {
+        let ctx = egui::Context::default();
+        let mut app = with_copies(&ctx);
+        for path in ["q:", "q:/", "Q:\"", " \"Q:\\\" "] {
+            app.one(&ctx, Act::Scan(path.into()));
+            assert_eq!(app.scan.as_ref().unwrap().path, "Q:\\", "{path}");
+        }
+        app.one(&ctx, Act::Scan("\"D:/a b\"".into()));
+        assert_eq!(app.scan.as_ref().unwrap().path, "D:\\a b");
+        app.stop_scan();
     }
 
     /// The whole way through the window without a screen: read, choose, delete, search, find duplicates.

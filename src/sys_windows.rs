@@ -41,12 +41,18 @@ pub fn is_drive(path: &str) -> bool {
     (b.len() == 2 || b.len() == 3 && b[2] == b'\\') && b[1] == b':' && b[0].is_ascii_alphabetic()
 }
 
-/// A path as a person or another program gives it, the way the rest of the program wants it: whole, without links and short
-/// names (`C:\PROGRA~1`), so that what must not be deleted is recognized.
-pub fn tidy(path: &str) -> String {
+/// What was meant by a path as a person or another program gives it (`c:/`, or `C:"` for `"C:\"`), without asking a drive.
+pub fn plain(path: &str) -> String {
     let path = path.trim().trim_matches('"').replace('/', "\\");
+    if is_drive(&path) { format!("{}:\\", path[..1].to_uppercase()) } else { path }
+}
+
+/// The same the way the rest of the program wants it: whole, without links and short names (`C:\PROGRA~1`), so that what
+/// must not be deleted is recognized.
+pub fn tidy(path: &str) -> String {
+    let path = plain(path);
     if is_drive(&path) {
-        return format!("{}:\\", path[..1].to_uppercase());
+        return path;
     }
     let full = std::fs::canonicalize(&path).ok().and_then(|p| p.to_str()?.strip_prefix(r"\\?\").map(str::to_string));
     // what lies on the network keeps its letter
