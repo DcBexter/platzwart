@@ -554,10 +554,9 @@ impl Tui {
     }
 
     /// Groups of which no file would be left.
-    fn lost(&self, ask: &Ask) -> usize {
-        let going: HashSet<u32> = ask.ids.iter().copied().collect();
-        let groups = self.groups.iter().flatten().filter(|_| self.show == Show::Dups);
-        groups.filter(|g| g.ids.iter().all(|i| going.contains(i))).count()
+    fn lost(&self, tree: &Tree, ask: &Ask) -> usize {
+        let groups = self.groups.as_deref().filter(|_| self.show == Show::Dups);
+        dups::lost(tree, groups.unwrap_or_default(), &ask.ids)
     }
 
     // ---- drawing
@@ -607,7 +606,7 @@ impl Tui {
             None => self.drive_rows(f, body, shown),
         }
         if let (Some(tree), Some(mut ask)) = (&self.tree, self.ask.take()) {
-            ask.seen = question(f, tree, &ask, self.lost(&ask));
+            ask.seen = question(f, tree, &ask, self.lost(tree, &ask));
             self.ask = Some(ask);
         }
     }

@@ -4,7 +4,7 @@ use crate::scan::long_path;
 use crate::tree::{JUNCTION, LINK, Tree};
 use crate::walk::spinning;
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -37,6 +37,13 @@ impl Group {
         let keep = self.ids.iter().copied().max_by_key(|&i| (tree.node(i).mtime, std::cmp::Reverse(i)));
         self.ids.iter().copied().filter(move |&i| Some(i) != keep)
     }
+}
+
+/// Of how many groups no file would be left. Files also go with a folder they lie in.
+pub fn lost(tree: &Tree, groups: &[Group], going: &[u32]) -> usize {
+    let going: HashSet<u32> = going.iter().copied().collect();
+    let goes = |&i: &u32| tree.up(i).any(|a| going.contains(&a));
+    groups.iter().filter(|g| g.ids.iter().all(goes)).count()
 }
 
 pub struct Job {

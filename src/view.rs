@@ -1287,12 +1287,23 @@ pub mod tests {
     use super::*;
     use crate::scan::long_path;
 
-    /// All texts of one picture, each with where it ends.
-    pub fn texts(app: &mut App, ctx: &egui::Context, size: egui::Vec2) -> Vec<(String, Pos2)> {
-        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+    /// One picture, never shown.
+    pub fn run(app: &mut App, ctx: &egui::Context, size: egui::Vec2, events: Vec<egui::Event>) -> egui::FullOutput {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
+        let raw = egui::RawInput { screen_rect, events, focused: true, ..Default::default() };
         app.shot.as_mut().unwrap().frames = 0;
         let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
         out.textures_delta.clear();
+        out
+    }
+
+    pub fn press(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+    }
+
+    /// All texts of one picture, each with where it ends.
+    pub fn texts(app: &mut App, ctx: &egui::Context, size: egui::Vec2) -> Vec<(String, Pos2)> {
+        let out = run(app, ctx, size, Vec::new());
         let text = |s: &egui::epaint::ClippedShape| match &s.shape {
             egui::Shape::Text(t) => {
                 let shown = t.galley.rows.iter().flat_map(|r| r.glyphs.iter().map(|g| g.chr)).collect();

@@ -110,8 +110,20 @@ pub enum Act {
 }
 
 pub enum Dialog {
-    Delete { list: Vec<u32>, stays: Vec<(String, &'static str)>, for_good: bool },
+    Delete(Question),
     Text { title: String, lines: Vec<String>, bad: bool },
+}
+
+/// What is asked before deleting.
+#[derive(Default)]
+pub struct Question {
+    pub list: Vec<u32>,
+    pub stays: Vec<(String, &'static str)>,
+    /// of so many groups of duplicates no file would be left
+    pub lost: usize,
+    pub for_good: bool,
+    /// not to ask again for the recycle bin; counts only with a yes
+    pub never: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -624,9 +636,10 @@ impl App {
             }
             return;
         }
-        if for_good || self.set.ask_bin || !stays.is_empty() {
+        let lost = dups::lost(&tree, self.groups.as_deref().unwrap_or_default(), &list);
+        if for_good || self.set.ask_bin || !stays.is_empty() || lost > 0 {
             list.sort_by_key(|&i| std::cmp::Reverse(tree.node(i).alloc));
-            self.dialog(Dialog::Delete { list, stays, for_good });
+            self.dialog(Dialog::Delete(Question { list, stays, lost, for_good, never: !self.set.ask_bin }));
         } else {
             self.delete(ctx, list, false);
         }
@@ -1179,8 +1192,7 @@ mod tests {
         app.acts.push(Act::Pick(weg, Modifiers::NONE));
         frame(&mut app, vec![]);
         frame(&mut app, key(Key::Delete, Modifiers::SHIFT));
-        let asks =
-            |app: &App| matches!(&app.dialog, Some(Dialog::Delete { list, for_good: true, .. }) if list.len() == 1);
+        let asks = |app: &App| matches!(&app.dialog, Some(Dialog::Delete(q)) if q.for_good && q.list.len() == 1);
         assert!(asks(&app));
         // a folder that cannot be read again does not take the question away
         let failed = scan::start("gibt es nicht".into(), Some(weg), || {});
