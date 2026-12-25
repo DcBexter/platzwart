@@ -509,28 +509,73 @@ const MOST_NAMES: usize = u32::MAX as usize / 4 * 3;
 /// The place in the whole, and where the nodes lie in their part.
 pub type Block = (usize, std::ops::Range<usize>);
 
-/// Puts blocks of nodes, each with the place it belongs to, into one array.
-pub fn gather(total: usize, parts: Vec<(Vec<Block>, Part)>) -> Result<Part, String> {
+/// The walks number the folders as they come, so by which thread was faster. This numbers them from the top down, one
+/// folder's entries after the other, or files alike would be listed differently each time. Returns the new place of each.
+pub fn by_folder(total: usize, parts: &mut [(Vec<Block>, Part)]) -> Vec<u32> {
+    // for a folder that is not empty, at first which of the blocks has its entries
+    let mut place = vec![NONE; total];
+    let mut all = Vec::new();
+    for (blocks, part) in parts.iter() {
+        for (first, range) in blocks {
+            place[part.nodes[range.start].parent as usize] = all.len() as u32;
+            all.push((*first, range.len()));
+        }
+    }
+    let mut order = Vec::with_capacity(all.len());
+    let (mut next, mut done) = (0, 0);
+    let mut number = |place: &mut u32, order: &mut Vec<u32>| {
+        let block = std::mem::replace(place, next);
+        next += 1;
+        if block != NONE {
+            order.push(block);
+        }
+    };
+    number(&mut place[0], &mut order);
+    while let Some(&block) = order.get(done) {
+        let (first, len) = all[block as usize];
+        place[first..first + len].iter_mut().for_each(|p| number(p, &mut order));
+        done += 1;
+    }
+    parts.par_iter_mut().for_each(|(blocks, part)| {
+        blocks.iter_mut().for_each(|b| b.0 = place[b.0] as usize);
+        part.nodes.iter_mut().for_each(|n| n.parent = place[n.parent as usize]);
+    });
+    place
+}
+
+/// Of several names of the same file only the first takes up something. `ids` has what is the same for all, and the place.
+pub fn count_once(nodes: &mut [Node], mut ids: Vec<(impl Ord + Send, u32)>) {
+    ids.par_sort_unstable();
+    for (_, at) in ids.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| &w[1]) {
+        let n = &mut nodes[*at as usize];
+        n.flags |= LINK;
+        n.alloc = 0;
+    }
+}
+
+/// Puts blocks of nodes, each with the place it belongs to, into one array. Only the blocks are left in `parts`.
+pub fn gather(total: usize, parts: &mut [(Vec<Block>, Part)]) -> Result<Part, String> {
     let len = parts.iter().map(|p| p.1.names.len()).sum();
     if len > MOST_NAMES {
         return Err(t("Das sind zu viele Dateien für ein Mal.", "These are too many files at once.").into());
     }
     let mut names = Vec::with_capacity(len);
     let mut starts = Vec::new();
-    for (_, p) in &parts {
+    for (_, p) in parts.iter() {
         starts.push(names.len());
         names.extend_from_slice(&p.names);
     }
     let mut nodes = vec![Node { parent: NONE, ext: NONE, ..Default::default() }; total];
     let out = Shared(nodes.as_mut_ptr());
-    parts.into_par_iter().zip(starts).for_each(|((blocks, mut p), start)| {
+    parts.par_iter_mut().zip(starts).for_each(|((blocks, p), start)| {
         let out = &out;
-        Part::shift(&mut p.nodes, start);
+        let mut nodes = std::mem::take(&mut p.nodes);
+        Part::shift(&mut nodes, start);
         for (to, from) in blocks {
-            assert!(to + from.len() <= total);
-            for (i, n) in p.nodes[from].iter().enumerate() {
+            assert!(*to + from.len() <= total);
+            for (i, n) in nodes[from.clone()].iter().enumerate() {
                 // SAFETY: checked against the length above, and every block has a range of its own
-                unsafe { out.set(to + i, *n) };
+                unsafe { out.set(*to + i, *n) };
             }
         }
     });

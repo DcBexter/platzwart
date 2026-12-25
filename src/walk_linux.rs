@@ -3,7 +3,7 @@
 use crate::scan::Progress;
 use crate::sys::{Mount, mounts};
 use crate::text::reason;
-use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, LINK, Node, Part, Tree};
+use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, Node, Part, Tree};
 use std::collections::HashSet;
 use std::fs::{DirEntry, Metadata};
 use std::os::unix::ffi::OsStrExt;
@@ -46,6 +46,8 @@ struct Local {
     /// (place in the whole, place in `part`)
     blocks: Vec<tree::Block>,
     denied: Vec<u32>,
+    /// files with several names: (drive, number), place in the whole
+    links: Vec<((u64, u64), u32)>,
 }
 
 struct Walk<'a> {
@@ -55,8 +57,6 @@ struct Walk<'a> {
     /// every folder on which something is mounted
     mounts: HashSet<PathBuf>,
     same: HashSet<PathBuf>,
-    /// files with several names that were counted already: (drive, number)
-    seen: Mutex<HashSet<(u64, u64)>>,
 }
 
 pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
@@ -73,27 +73,31 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
         locals: (0..threads).map(|_| Default::default()).collect(),
         mounts: all.iter().map(|m| m.dir.clone()).collect(),
         same: same_drive(all, &root),
-        seen: Default::default(),
     };
     pool.scope(|s| s.spawn(|s| w.list(s, root, 0, dev)));
     drop(pool);
     if p.stop.load(Relaxed) {
         return Err("stopped".into());
     }
-    let (mut parts, mut denied) = (Vec::new(), Vec::new());
+    let (mut parts, mut denied, mut links) = (Vec::new(), Vec::new(), Vec::new());
     for l in w.locals {
         let l = l.into_inner().unwrap_or_else(|e| e.into_inner());
         denied.extend(l.denied);
+        links.extend(l.links);
         parts.push((l.blocks, l.part));
     }
-    let mut all = tree::gather(w.next.into_inner() as usize, parts)?;
+    let total = w.next.into_inner() as usize;
+    let place = tree::by_folder(total, &mut parts);
+    let mut all = tree::gather(total, &mut parts)?;
     all.nodes[0].flags = DIR;
     if Path::new(path).file_name().is_some_and(|name| name.as_bytes().starts_with(b".")) {
         all.nodes[0].flags |= HIDDEN;
     }
     for d in denied {
-        all.nodes[d as usize].flags |= DENIED;
+        all.nodes[place[d as usize] as usize].flags |= DENIED;
     }
+    links.iter_mut().for_each(|l| l.1 = place[l.1 as usize]);
+    tree::count_once(&mut all.nodes, links);
     Ok(Tree::build(all, 0, path.into()))
 }
 
@@ -107,7 +111,7 @@ impl<'a> Walk<'a> {
         let me = rayon::current_thread_index().unwrap_or(0);
         let mut l = self.locals[me].lock().unwrap_or_else(|e| e.into_inner());
         let start = l.part.nodes.len();
-        let mut below = Vec::new();
+        let (mut below, mut links) = (Vec::new(), Vec::new());
         let mut bytes = 0;
         match read {
             Ok(entries) => {
@@ -120,8 +124,11 @@ impl<'a> Walk<'a> {
                     // what vanishes while it is being read is left out
                     let Ok(m) = e.metadata() else { continue };
                     let n = self.node(&e, &m, id, dev);
+                    let at = (l.part.nodes.len() - start) as u32;
                     if n.is_dir() && !n.is(JUNCTION) {
-                        below.push(((l.part.nodes.len() - start) as u32, e.path(), m.dev()));
+                        below.push((at, e.path(), m.dev()));
+                    } else if !n.is_dir() && m.nlink() > 1 {
+                        links.push(((m.dev(), m.ino()), at));
                     }
                     bytes += n.alloc;
                     l.part.add(e.file_name().as_bytes(), n);
@@ -135,6 +142,7 @@ impl<'a> Walk<'a> {
         }
         let first = self.next.fetch_add(count as u32, Relaxed);
         l.blocks.push((first as usize, start..start + count));
+        l.links.extend(links.into_iter().map(|(file, at)| (file, first + at)));
         drop(l);
         let dirs = below.len() as u32;
         self.p.files.fetch_add(count as u32 - dirs, Relaxed);
@@ -163,11 +171,6 @@ impl<'a> Walk<'a> {
             n.flags |= JUNCTION;
         }
         (n.size, n.alloc) = (m.len(), m.blocks() * 512);
-        let again = || !self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert((m.dev(), m.ino()));
-        if m.nlink() > 1 && again() {
-            n.flags |= LINK;
-            n.alloc = 0;
-        }
         n
     }
 }
@@ -175,6 +178,7 @@ impl<'a> Walk<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::LINK;
     use rayon::iter::ParallelIterator;
 
     #[test]

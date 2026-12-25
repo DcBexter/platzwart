@@ -2,8 +2,7 @@
 
 use crate::scan::Progress;
 use crate::text::reason;
-use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, LINK, Node, Part, Tree};
-use rayon::slice::ParallelSliceMut;
+use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, Node, Part, Tree};
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -217,19 +216,16 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     if p.stop.load(Relaxed) {
         return Err("stopped".into());
     }
-    let mut parts = Vec::new();
-    let mut denied = Vec::new();
-    let mut ids = Vec::new();
+    let (mut parts, mut denied, mut ids) = (Vec::new(), Vec::new(), Vec::new());
     for l in w.locals {
         let l = l.into_inner().unwrap_or_else(|e| e.into_inner());
         denied.extend(l.denied);
-        // a share can lead to several drives of the other computer, whose numbers mean nothing to each other
-        for (first, range) in l.blocks.iter().filter(|_| own) {
-            ids.extend(l.ids[range.clone()].iter().zip(*first..).map(|(&id, at)| (id, at)));
-        }
+        ids.push(l.ids);
         parts.push((l.blocks, l.part));
     }
-    let mut all = tree::gather(w.next.into_inner() as usize, parts)?;
+    let total = w.next.into_inner() as usize;
+    let place = tree::by_folder(total, &mut parts);
+    let mut all = tree::gather(total, &mut parts)?;
     all.nodes[0].flags = DIR;
     // Windows hides the top of each drive, which says nothing
     if Path::new(path).parent().is_some()
@@ -238,13 +234,17 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
         all.nodes[0].flags |= HIDDEN;
     }
     for d in denied {
-        all.nodes[d as usize].flags |= DENIED;
+        all.nodes[place[d as usize] as usize].flags |= DENIED;
     }
-    ids.par_sort_unstable();
-    for (_, at) in ids.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| w[1]) {
-        let n = &mut all.nodes[at];
-        n.flags |= LINK;
-        n.alloc = 0;
+    // a share can lead to several drives of the other computer, whose numbers mean nothing to each other
+    if own {
+        let mut files = Vec::with_capacity(total);
+        for ((blocks, _), ids) in parts.into_iter().zip(ids) {
+            for (first, range) in blocks {
+                files.extend(ids[range].iter().copied().zip(first as u32..));
+            }
+        }
+        tree::count_once(&mut all.nodes, files);
     }
     // Windows lists the file table nowhere, but tells its size, often several GB
     let table = (own && crate::sys::is_drive(path)).then(|| std::fs::metadata(format!("{}\\$MFT", &path[..2])));
@@ -452,6 +452,7 @@ fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_ID_FUL
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::LINK;
 
     #[test]
     fn links_count_once() {

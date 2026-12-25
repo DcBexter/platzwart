@@ -275,6 +275,39 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Whichever thread is faster: files alike keep their order, and the same name of a file is the one that counts.
+    #[test]
+    fn finds_the_same_each_time() {
+        let dir = std::env::temp_dir().join(format!("platzwart-gleich-{}", std::process::id()));
+        for d in 0..40 {
+            let sub = dir.join(format!("{}", d % 7)).join(format!("{d}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("x"), [1; 5000]).unwrap();
+            if d > 0 {
+                std::fs::hard_link(dir.join("0").join("0").join("x"), sub.join("y")).unwrap();
+            }
+        }
+        std::fs::hard_link(dir.join("0").join("0").join("x"), dir.join("oben")).unwrap();
+        let read = || {
+            let t = scan(dir.to_str().unwrap(), false, &Progress::default()).unwrap().0;
+            let mut all = vec![t.root];
+            let mut at = 0;
+            while let Some(&i) = all.get(at) {
+                all.extend(t.kids(i));
+                at += 1;
+            }
+            all.sort();
+            all.into_iter().map(|i| (t.path_of(i), t.node(i).alloc, t.node(i).flags)).collect::<Vec<_>>()
+        };
+        let first = read();
+        let counted = |name: &str| first.iter().any(|(path, alloc, _)| *path == dir.join(name) && *alloc > 0);
+        assert!(counted("oben") && counted("0"));
+        for _ in 0..20 {
+            assert_eq!(read(), first);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn finds_what_the_standard_library_finds() {
         let dir = std::env::temp_dir().join(format!("platzwart-scan-{}", std::process::id()));

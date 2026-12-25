@@ -104,7 +104,7 @@ fn find(todo: Vec<(u64, Vec<File>)>, p: &Progress) -> Vec<Group> {
     p.total.fetch_add(sum(&open, u64::MAX), Relaxed);
     let all = done.into_iter().chain(split(open, u64::MAX, p));
     let mut all: Vec<Group> = all.map(|(size, f)| Group { size, ids: f.into_iter().map(|f| f.0).collect() }).collect();
-    all.sort_by_key(|g| std::cmp::Reverse(g.spare()));
+    all.sort_by_key(|g| (std::cmp::Reverse(g.spare()), g.ids[0]));
     all
 }
 
