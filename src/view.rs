@@ -257,7 +257,7 @@ impl App {
     fn tools(&mut self, ui: &mut Ui) {
         let mut groups = self.tool_groups(pal(ui)).into_iter();
         let acts = &mut self.acts;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             // a second row would leave a small window no room for the list
             let most = if ui.available_width() < TOOLS { 3 } else { groups.len() };
             ui.spacing_mut().item_spacing.x = step::XS;
@@ -1025,6 +1025,9 @@ fn tools_of(ui: &mut Ui, acts: &mut Vec<Act>, group: Vec<Tool>) {
         }
         if r.clicked() {
             acts.push(act);
+            if egui::containers::menu::is_in_menu(ui) {
+                ui.close();
+            }
         }
     }
 }
@@ -1032,6 +1035,7 @@ fn tools_of(ui: &mut Ui, acts: &mut Vec<Act>, group: Vec<Tool>) {
 fn item(ui: &mut Ui, acts: &mut Vec<Act>, on: bool, name: &str, key: &str, act: impl FnOnce() -> Act) {
     if ui.add_enabled(on, egui::Button::new(name).shortcut_text(key)).clicked() {
         acts.push(act());
+        ui.close();
     }
 }
 
@@ -1579,7 +1583,9 @@ pub mod tests {
         ];
         let last = [["Vergrößern", "Verkleinern", "Suchen"], ["Zoom in", "Zoom out", "Search"]];
         let margins = 2.0 * step::S;
-        for (english, width) in [(false, 720.0), (true, 720.0), (false, TOOLS + margins), (true, TOOLS + margins)] {
+        // 576 is the smallest window at a zoom of 125 %
+        let widths = [576.0, 720.0, TOOLS + margins];
+        for (english, width) in [false, true].into_iter().flat_map(|e| widths.map(|w| (e, w))) {
             crate::text::ENGLISH.set(english);
             let ctx = egui::Context::default();
             let mut app = small(&ctx, "Wurzel");
@@ -1603,7 +1609,7 @@ pub mod tests {
             for name in words[english as usize] {
                 assert_eq!(state(&all, name), Some(true), "{name}: {all:?}");
             }
-            assert_eq!(state(&all, more).is_some(), width == 720.0, "{all:?}");
+            assert_eq!(state(&all, more).is_some(), width <= 720.0, "{all:?}");
             if let Some(b) = all.iter().find(|b| b.0 == more) {
                 let pos = pos2((b.2.x0 + b.2.x1) as f32 / 2.0, (b.2.y0 + b.2.y1) as f32 / 2.0);
                 let click = |pressed| egui::Event::PointerButton {
