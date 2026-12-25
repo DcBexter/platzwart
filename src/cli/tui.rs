@@ -98,6 +98,9 @@ pub fn run(path: Option<String>, show: Show, news: News, window: &Settings) -> i
     let mut term = ratatui::try_init()?;
     let mut tui = Tui::new(path, show);
     (tui.news, tui.no_update_look, tui.dup_least) = (news, window.no_update_look, window.dup_least);
+    if let Err(e) = settings::read(&settings::file()).1 {
+        tui.warn(super::not_loaded(&settings::file(), &e, window.no_update_look));
+    }
     let done = tui.go(&mut term);
     ratatui::restore();
     done
