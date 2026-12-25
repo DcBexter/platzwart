@@ -42,9 +42,14 @@ pub fn is_drive(path: &str) -> bool {
 }
 
 /// What was meant by a path as a person or another program gives it (`c:/`, or `C:"` for `"C:\"`), without asking a drive.
+/// Whole, as the program may start again with it from another folder.
 pub fn plain(path: &str) -> String {
     let path = path.trim().trim_matches('"').replace('/', "\\");
-    if is_drive(&path) { format!("{}:\\", path[..1].to_uppercase()) } else { path }
+    if is_drive(&path) {
+        return format!("{}:\\", path[..1].to_uppercase());
+    }
+    let whole = std::path::absolute(&path).ok().and_then(|p| p.to_str().map(str::to_string));
+    whole.unwrap_or(path)
 }
 
 /// The same the way the rest of the program wants it: whole, without links and short names (`C:\PROGRA~1`), so that what

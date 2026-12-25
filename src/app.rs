@@ -576,6 +576,12 @@ impl App {
         self.scroll_to_cur = true;
     }
 
+    /// When the keyboard is on a row, it goes to the current one, wherever that is by now.
+    pub fn stay_on_row(&mut self, ctx: &egui::Context) {
+        let focus = ctx.memory(|m| m.focused());
+        self.scroll_to_cur |= focus.is_some() && focus == crate::view::row_focus(ctx);
+    }
+
     /// The chosen entries without those that lie in another chosen one.
     pub fn chosen(&self) -> Vec<u32> {
         let Some(tree) = &self.tree else { return Vec::new() };
