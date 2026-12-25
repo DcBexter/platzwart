@@ -236,6 +236,23 @@ pub fn icon_image() -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([png.width() as usize, png.height() as usize], &png)
 }
 
+fn why_not_loaded(problem: &Problem) -> String {
+    match problem {
+        Problem::Damaged { kept } => format!(
+            "{}\n{}",
+            t("Sie waren beschädigt. Die alte Datei liegt jetzt hier:", "They were damaged. The old file is now here:"),
+            kept.display()
+        ),
+        Problem::Unreadable(e) => format!(
+            "{}\n{e}",
+            t(
+                "Bis zum nächsten Start gelten die Standardwerte, Änderungen werden nicht gespeichert.",
+                "The defaults apply until the next start, changes are not saved."
+            )
+        ),
+    }
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, path: Option<String>, shot: Option<PathBuf>, show: Option<String>) -> App {
         let (set, problem) = match &shot {
@@ -292,24 +309,7 @@ impl App {
         };
         app.apply(ctx);
         if let Some(problem) = problem {
-            let text = match problem {
-                Problem::Damaged { kept } => format!(
-                    "{}\n{}",
-                    t(
-                        "Sie waren beschädigt. Die alte Datei liegt jetzt hier:",
-                        "They were damaged. The old file is now here:"
-                    ),
-                    kept.display()
-                ),
-                Problem::Unreadable(e) => format!(
-                    "{}\n{e}",
-                    t(
-                        "Bis zum nächsten Start gelten die Standardwerte, Änderungen werden nicht gespeichert.",
-                        "The defaults apply until the next start, changes are not saved."
-                    )
-                ),
-            };
-            app.tell(t("Einstellungen nicht geladen", "Settings not loaded"), text, true);
+            app.tell(t("Einstellungen nicht geladen", "Settings not loaded"), why_not_loaded(&problem), true);
         }
         app.set.update.off = app.set.no_update_look;
         app.update.start(ctx, &update::at_start(&app.set.update, update::is_off_by_variable()));
@@ -318,28 +318,33 @@ impl App {
         }
         // several at once: `light,about`
         for show in show.iter().flat_map(|show| show.split(',')) {
-            match show {
-                "about" => app.update.open_about(),
-                "update" => {
-                    app.set.update.found = "9.9.9".into();
-                    app.set.update.notes =
-                        "## Neu in 9.9.9\n- **Suche:** findet jetzt auch Ordner\n- Behebt kleine Fehler".into();
-                    app.update.open_newer();
-                }
-                "files" => app.tab = Tab::Files,
-                "dups" => app.tab = Tab::Dups,
-                "dark" => {
-                    app.set.theme = "dark".into();
-                    app.apply(ctx);
-                }
-                "light" => {
-                    app.set.theme = "light".into();
-                    app.apply(ctx);
-                }
-                _ => {}
-            }
+            app.show(ctx, show);
         }
         app
+    }
+
+    /// One of the things `--show` names, for pictures.
+    fn show(&mut self, ctx: &egui::Context, what: &str) {
+        match what {
+            "about" => self.update.open_about(),
+            "update" => {
+                self.set.update.found = "9.9.9".into();
+                self.set.update.notes =
+                    "## Neu in 9.9.9\n- **Suche:** findet jetzt auch Ordner\n- Behebt kleine Fehler".into();
+                self.update.open_newer();
+            }
+            "files" => self.tab = Tab::Files,
+            "dups" => self.tab = Tab::Dups,
+            "dark" => {
+                self.set.theme = "dark".into();
+                self.apply(ctx);
+            }
+            "light" => {
+                self.set.theme = "light".into();
+                self.apply(ctx);
+            }
+            _ => {}
+        }
     }
 
     /// Language and colours as in the settings.
