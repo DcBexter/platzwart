@@ -21,6 +21,8 @@ use std::time::Duration;
 
 /// More rows than anyone scrolls through; the search finds the others.
 const MOST_ROWS: usize = 10_000;
+/// A name keeps at least so many columns before what stands beside it comes in.
+const NAME: u16 = 30;
 /// How often is looked whether something in the background is done.
 const TICK: Duration = Duration::from_millis(30);
 
@@ -567,7 +569,7 @@ impl Tui {
             let right = Line::from(right).right_aligned();
             if left.width() + right.width() <= room { right } else { Line::default() }
         };
-        let (head, foot) = (self.head(), self.foot(room));
+        let (head, foot) = (self.head(room), self.foot(room));
         let (sum, place) = (beside(&head, self.sum()), beside(&foot, self.place()));
         let frame = Block::bordered()
             .border_type(BorderType::Rounded)
@@ -609,7 +611,7 @@ impl Tui {
         }
     }
 
-    fn head(&self) -> Line<'static> {
+    fn head(&self, room: usize) -> Line<'static> {
         let path = self.tree.as_ref().map(|t| harmless(&t.path_of(self.dir).display().to_string()));
         let mut l = Line::from(vec![" ".into(), "Platzwart".cyan().bold().not_dim(), " ".into()]);
         if let Some(v) = &self.news.found {
@@ -618,6 +620,7 @@ impl Tui {
         if let Some(p) =
             path.filter(|_| self.show == Show::Folders && self.scan.as_ref().is_none_or(|s| s.into.is_some()))
         {
+            let p = end_of(p, room.saturating_sub(l.width() + 1));
             l.push_span(format!("{p} ").bold().not_dim());
         }
         l
@@ -770,7 +773,8 @@ impl Tui {
             return f.render_widget(text.dim(), area);
         }
         let group = |i: usize| self.group_of.get(i);
-        let wide = area.width >= 76;
+        let mut room = area.width.saturating_sub(18);
+        let (many, day) = (fits(&mut room, NAME, 6), fits(&mut room, NAME, 11));
         let rows = shown.map(|i| {
             let id = self.rows[i];
             let n = tree.node(id);
@@ -784,30 +788,21 @@ impl Tui {
             };
             let same = group(i).filter(|_| first).and_then(|&g| self.groups.as_ref()?.get(g));
             let marked = self.marked.contains(&id);
-            let name = harmless(&tree.name(id));
-            let name =
-                vec![if marked { name.yellow() } else { name.into() }, format!("  {}", folder_of(tree, id)).dim()];
-            Row::new([
-                mark(i == self.at),
-                bracket.dim().into(),
-                Cell::from(if marked { "[x]".yellow() } else { "[ ]".dim() }),
-                Line::from(name).into(),
-                right(same.map_or(String::new(), |g| format!("{} ×", g.ids.len()))),
-                right(bytes(n.size)),
-                right(date(n.mtime)).dim(),
-            ])
-            .style(chosen(i == self.at))
+            let name = start_of(harmless(&tree.name(id)), room as usize);
+            let name = if marked { name.yellow() } else { name.into() };
+            let cells = [
+                Some(mark(i == self.at)),
+                Some(bracket.dim().into()),
+                Some(if marked { "[x]".yellow() } else { "[ ]".dim() }.into()),
+                Some(with_folder(name, tree, id, room as usize).into()),
+                many.then(|| right(same.map_or(String::new(), |g| format!("{} ×", g.ids.len())))),
+                Some(right(bytes(n.size))),
+                day.then(|| right(date(n.mtime)).dim()),
+            ];
+            Row::new(cells.into_iter().flatten()).style(chosen(i == self.at))
         });
-        let widths = [
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(3),
-            Constraint::Fill(1),
-            Constraint::Length(5),
-            Constraint::Length(9),
-            Constraint::Length(if wide { 10 } else { 0 }),
-        ];
-        f.render_widget(Table::new(rows, widths), area);
+        let widths = [Some(1), Some(1), Some(3), Some(room), many.then_some(5), Some(9), day.then_some(10)];
+        f.render_widget(Table::new(rows, widths.into_iter().flatten()), area);
     }
 
     fn entries(&self, f: &mut Frame, area: Rect, tree: &Tree, shown: std::ops::Range<usize>) {
@@ -817,60 +812,55 @@ impl Tui {
             return f.render_widget(text.dim(), area);
         }
         let whole = tree.node(if by_file { tree.root } else { self.dir }).alloc;
-        let wide = area.width >= 76;
+        let mut room = area.width.saturating_sub(12);
+        let (shares, bars) = (fits(&mut room, 24, 8), fits(&mut room, NAME, 11));
+        // the long bars come last, only when there is also room for the number of files
+        let wide = fits(&mut room, NAME + 19, 14);
+        let below = !by_file && fits(&mut room, NAME, 19);
         let bar_width = if wide { 24 } else { 10 };
         let rows = shown.map(|i| {
             let id = self.rows[i];
             let n = tree.node(id);
             let share = part(n.alloc, whole);
-            let below = if n.is_dir() { files(n.files as u64) } else { String::new() };
-            Row::new([
-                mark(i == self.at),
-                Cell::from(entry_line(tree, id, by_file)),
-                right(below).dim(),
-                right(bytes(n.alloc)),
-                Line::from(bar_spans(share, bar_width, Color::Cyan)).into(),
-                right(percent(share)),
-            ])
-            .style(chosen(i == self.at))
+            let cells = [
+                Some(mark(i == self.at)),
+                Some(entry_line(tree, id, by_file, room as usize).into()),
+                below.then(|| right(if n.is_dir() { files(n.files as u64) } else { String::new() }).dim()),
+                Some(right(bytes(n.alloc))),
+                bars.then(|| Line::from(bar_spans(share, bar_width, Color::Cyan)).into()),
+                shares.then(|| right(percent(share))),
+            ];
+            Row::new(cells.into_iter().flatten()).style(chosen(i == self.at))
         });
-        let below = if wide && !by_file { 18 } else { 0 };
-        let widths = [
-            Constraint::Length(1),
-            Constraint::Fill(1),
-            Constraint::Length(below),
-            Constraint::Length(9),
-            Constraint::Length(bar_width as u16),
-            Constraint::Length(7),
-        ];
-        f.render_widget(Table::new(rows, widths), area);
+        let bar_width = bars.then_some(bar_width as u16);
+        let widths = [Some(1), Some(room), below.then_some(18), Some(9), bar_width, shares.then_some(7)];
+        f.render_widget(Table::new(rows, widths.into_iter().flatten()), area);
     }
 
     fn drive_rows(&self, f: &mut Frame, area: Rect, shown: std::ops::Range<usize>) {
         if self.drives.is_empty() {
             return f.render_widget("…".dim(), area);
         }
+        let mut room = area.width.saturating_sub(17);
+        // paths and names of drives are short
+        let (shares, bars) = (fits(&mut room, 10, 8), fits(&mut room, 20, 25));
         let rows = shown.map(|i| {
             let d = &self.drives[i];
             let used = part(d.total.saturating_sub(d.free), d.total);
-            let name = vec![harmless(&d.path).bold(), format!("  {}", harmless(&d.label)).dim()];
-            Row::new([
-                mark(i == self.at),
-                Line::from(name).into(),
-                Line::from(bar_spans(used, 24, full_color(used))).into(),
-                right(percent(used)),
-                right(format!("{} {}", bytes(d.free), t("frei", "free"))).dim(),
-            ])
-            .style(chosen(i == self.at))
+            let path = start_of(harmless(&d.path), room as usize);
+            let label = start_of(harmless(&d.label), (room as usize).saturating_sub(columns(&path) + 2));
+            let name = vec![path.bold(), format!("  {label}").dim()];
+            let cells = [
+                Some(mark(i == self.at)),
+                Some(Line::from(name).into()),
+                bars.then(|| Line::from(bar_spans(used, 24, full_color(used))).into()),
+                shares.then(|| right(percent(used))),
+                Some(right(format!("{} {}", bytes(d.free), t("frei", "free"))).dim()),
+            ];
+            Row::new(cells.into_iter().flatten()).style(chosen(i == self.at))
         });
-        let widths = [
-            Constraint::Length(1),
-            Constraint::Fill(1),
-            Constraint::Length(24),
-            Constraint::Length(7),
-            Constraint::Length(14),
-        ];
-        f.render_widget(Table::new(rows, widths), area);
+        let widths = [Some(1), Some(room), bars.then_some(24), shares.then_some(7), Some(14)];
+        f.render_widget(Table::new(rows, widths.into_iter().flatten()), area);
     }
 }
 
@@ -885,10 +875,19 @@ fn job_info(j: &clean::Job) -> Line<'static> {
     Line::from(vec![what.yellow(), if j.count > 1 { how_far.dim() } else { "".into() }])
 }
 
+/// Takes the room for one more column, with the gap beside it, if at least so much is left for the name.
+fn fits(room: &mut u16, least: u16, column: u16) -> bool {
+    let yes = *room >= least + column;
+    if yes {
+        *room -= column;
+    }
+    yes
+}
+
 /// The name of an entry: yellow when denied, blue for a folder, and in the files list the folder it lies in.
-fn entry_line(tree: &Tree, id: u32, by_file: bool) -> Line<'static> {
+fn entry_line(tree: &Tree, id: u32, by_file: bool, room: usize) -> Line<'static> {
     let n = tree.node(id);
-    let name = entry_name(tree, id);
+    let name = start_of(entry_name(tree, id), room);
     let name = if n.is(DENIED) {
         name.yellow()
     } else if n.is_dir() {
@@ -896,11 +895,14 @@ fn entry_line(tree: &Tree, id: u32, by_file: bool) -> Line<'static> {
     } else {
         name.into()
     };
-    let mut name = Line::from(name);
-    if by_file {
-        name.push_span(format!("  {}", folder_of(tree, id)).dim());
-    }
-    name
+    if by_file { with_folder(name, tree, id, room) } else { name.into() }
+}
+
+/// Beside the name the folder it lies in, if more than a sign or two of it can be seen.
+fn with_folder(name: Span<'static>, tree: &Tree, id: u32, room: usize) -> Line<'static> {
+    let left = room.saturating_sub(name.width() + 2);
+    let folder = if left < 5 { String::new() } else { format!("  {}", end_of(folder_of(tree, id), left)) };
+    Line::from(vec![name, folder.dim()])
 }
 
 fn mark(on: bool) -> Cell<'static> {
@@ -1392,6 +1394,47 @@ mod tests {
     #[test]
     fn long_paths_show_their_end() {
         assert_eq!((end_of("abc".into(), 3), end_of("abcd".into(), 3)), ("abc".into(), "…cd".into()));
+    }
+
+    #[test]
+    fn names_have_room_in_a_narrow_terminal() {
+        use crate::tree::{DIR, Node, Part, tests::w};
+        let folder = "Ein Ordner mit langem Namen";
+        let mut p = Part::default();
+        p.add(&w("."), Node { parent: NONE, flags: DIR, ..Default::default() });
+        p.add(&w(folder), Node { parent: 0, flags: DIR, ..Default::default() });
+        p.add(&w(&"日本 lang ".repeat(9)), Node { parent: 1, size: 9, alloc: 9, ..Default::default() });
+        let path = crate::tree::tests::on_top(&"noch ein Ordner/".repeat(6)) + "Urlaub";
+        let mut s = Tui { tree: Some(Arc::new(Tree::build(p, 0, path))), ..Default::default() };
+        s.changed();
+        for (width, more) in [(40, "9 B"), (50, "100,0 %"), (80, "██████████ "), (100, "1 Datei ")]
+        {
+            s.enter(0, None);
+            let p = picture_of(&mut s, width, 12);
+            let first = p.lines().next().unwrap();
+            assert!(width < 80 || p.contains(folder), "{p}");
+            assert!(p.contains("Ein Ordner mit langem") && p.contains(more), "{p}");
+            // the end of the path says where one is
+            assert!(first.contains(" …") && first.contains("Urlaub "), "{p}");
+            s.enter(1, None);
+            assert!(picture_of(&mut s, width, 12).contains("…  "), "{}", picture_of(&mut s, width, 12));
+            s.search(false);
+            assert!(picture_of(&mut s, width, 12).contains("… "), "{}", picture_of(&mut s, width, 12));
+        }
+        let drive = Drive {
+            path: "Q:\\".into(),
+            label: "Sicherung".into(),
+            system: String::new(),
+            total: 2,
+            free: 1,
+            local: true,
+        };
+        let mut s = Tui { drives: vec![drive], ..Default::default() };
+        for width in [40, 50, 80] {
+            let p = picture_of(&mut s, width, 12);
+            let label = if width == 40 { "Q:\\  Siche… " } else { "Q:\\  Sicherung " };
+            assert!(p.contains(label) && p.contains("50,0 %"), "{p}");
+        }
     }
 
     #[test]
