@@ -13,6 +13,24 @@
 ; der PATH, siehe [Code]
 ChangesEnvironment=yes
 
+[CustomMessages]
+en.Show=Show disk usage with Platzwart
+de.Show=Speicherplatz mit Platzwart anzeigen
+en.ShowTask=Add "Show disk usage with Platzwart" to the menu of folders and drives
+de.ShowTask=„Speicherplatz mit Platzwart anzeigen“ in das Menü von Ordnern und Laufwerken aufnehmen
+
+[Tasks]
+Name: "menu"; Description: "{cm:ShowTask}"
+
+[Registry]
+Root: HKA; Subkey: "Software\Classes\Directory\shell\Platzwart"; ValueType: string; ValueData: "{cm:Show}"; Flags: uninsdeletekey; Tasks: menu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\Platzwart"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#Exe}"",0"; Tasks: menu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\Platzwart\command"; ValueType: string; ValueData: """{app}\{#Exe}"" ""%1"""; Tasks: menu
+Root: HKA; Subkey: "Software\Classes\Drive\shell\Platzwart"; ValueType: string; ValueData: "{cm:Show}"; Flags: uninsdeletekey; Tasks: menu
+Root: HKA; Subkey: "Software\Classes\Drive\shell\Platzwart"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#Exe}"",0"; Tasks: menu
+; aus C:\ wird "C:\\": ein einzelner Schrägstrich vor dem Anführungszeichen würde es aufheben
+Root: HKA; Subkey: "Software\Classes\Drive\shell\Platzwart\command"; ValueType: string; ValueData: """{app}\{#Exe}"" ""%1\"""; Tasks: menu
+
 [Files]
 Source: "..\target\release\platzwart-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; beide Namen starten {app}\platzwart-cli.exe, siehe src\bin\platzwart-launcher.rs

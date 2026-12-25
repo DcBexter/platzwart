@@ -1,4 +1,4 @@
-# PATH, Terminalprogramm und Schutz vor fremden Bibliotheken.
+# PATH, Menü im Explorer, Terminalprogramm und Schutz vor fremden Bibliotheken.
 # Ruft rust-pakete.yml aus DcBexter/rust-bausteine nach dem Installieren und nach dem Entfernen auf.
 param([ValidateSet('installiert', 'entfernt')] $step, $dir)
 $ErrorActionPreference = 'Stop'
@@ -7,13 +7,21 @@ $file = "$env:RUNNER_TEMP\path-ohne-platzwart.txt"
 $path = (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
 $bin = "$dir\bin"
 $rest = @($path -split ';' | Where-Object { $_ -and $_ -ne $bin }) -join ';'
+$menu = [ordered]@{ Directory = '"%1"'; Drive = '"%1\"' }
 if ($step -eq 'entfernt') {
+  foreach ($kind in $menu.Keys) {
+    if (Test-Path "HKCU:\Software\Classes\$kind\shell\Platzwart") { throw "Menü nicht entfernt: $kind" }
+  }
   if ($path.TrimEnd(';') -ne "$(Get-Content $file -Raw)") { throw "PATH danach: $path" }
   exit
 }
 # auch nach dem Installieren über eine frühere Version nur einmal, und ohne den Programmordner von damals
 if (@($path -split ';' -eq $bin).Count -ne 1 -or $path -split ';' -contains $dir) { throw "PATH: $path" }
 Set-Content $file $rest -NoNewline
+foreach ($kind in $menu.Keys) {
+  $command = (Get-Item "HKCU:\Software\Classes\$kind\shell\Platzwart\command").GetValue('')
+  if ($command -ne "`"$dir\Platzwart.exe`" $($menu[$kind])") { throw "Menü für ${kind}: $command" }
+}
 $want = & "$dir\platzwart-cli.exe" --version
 if ($LASTEXITCODE -or !$want) { throw "platzwart-cli: $LASTEXITCODE" }
 # beide Befehle aus dem PATH starten das Terminalprogramm und geben Argumente und Ergebnis weiter

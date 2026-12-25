@@ -6,6 +6,7 @@ Comment[de]=Zeigt, welche Dateien und Ordner am meisten Platz belegen
 Exec=platzwart --window %f
 Icon=platzwart
 Categories=System;Filesystem;Utility;
+MimeType=inode/directory;
 Keywords=disk;space;usage;Speicherplatz;Festplatte;
 Terminal=false
 StartupNotify=true
