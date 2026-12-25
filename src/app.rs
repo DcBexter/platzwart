@@ -162,10 +162,8 @@ pub struct App {
     pub dups: Option<dups::Job>,
     pub job: Option<clean::Job>,
     pub dialog: Option<Dialog>,
-    /// a dialog that has just appeared takes the keyboard
-    pub fresh_dialog: bool,
-    /// what had the keyboard before, and gets it back
-    pub before_dialog: Option<egui::Id>,
+    /// the dialog has taken the keyboard from a row of the list, and gives it back
+    pub from_row: bool,
     pub update: rust_bausteine::update::Updater,
     pub note: String,
     export: Option<mpsc::Receiver<Result<PathBuf, String>>>,
@@ -250,8 +248,7 @@ impl App {
             dups: None,
             job: None,
             dialog: None,
-            fresh_dialog: false,
-            before_dialog: None,
+            from_row: false,
             update: rust_bausteine::update::Updater::new(update::WINDOW),
             note: String::new(),
             export: None,
@@ -338,7 +335,6 @@ impl App {
 
     pub fn dialog(&mut self, d: Dialog) {
         self.dialog = Some(d);
-        self.fresh_dialog = true;
     }
 
     pub fn tell(&mut self, title: &str, text: impl Into<String>, bad: bool) {
@@ -593,8 +589,7 @@ impl App {
 
     /// When the keyboard is on a row, it goes to the current one, wherever that is by now.
     pub fn stay_on_row(&mut self, ctx: &egui::Context) {
-        let focus = ctx.memory(|m| m.focused());
-        self.scroll_to_cur |= focus.is_some() && focus == crate::view::row_focus(ctx);
+        self.scroll_to_cur |= crate::view::on_row(ctx);
     }
 
     /// The chosen entries without those that lie in another chosen one.
@@ -786,7 +781,7 @@ impl App {
     /// The keys for what is chosen, unless a button or a menu has the keyboard.
     fn list_keys(&mut self, ctx: &egui::Context) {
         let focus = ctx.memory(|m| m.focused());
-        let on_row = focus.is_some() && focus == crate::view::row_focus(ctx);
+        let on_row = crate::view::on_row(ctx);
         if focus.is_some() && !on_row || egui::Popup::is_any_open(ctx) {
             return;
         }

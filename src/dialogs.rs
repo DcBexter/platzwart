@@ -4,41 +4,22 @@ use crate::app::{App, Dialog, Question};
 use crate::look::{bytes, count, files, icon, pal, t, title};
 use crate::tree::Tree;
 use crate::view::width;
-use eframe::egui::{self, Response, RichText, Ui};
-
-/// Set when the window is done with.
-struct Face {
-    close: bool,
-    /// just opened: the main button takes the keyboard
-    fresh: bool,
-}
-
-impl Face {
-    /// A button that closes the window; `first` has the keyboard when it opens.
-    fn closes(&mut self, r: Response, first: bool) -> bool {
-        if self.fresh && first {
-            r.request_focus();
-        }
-        self.close |= r.clicked();
-        r.clicked()
-    }
-}
+use eframe::egui::{self, RichText, Ui};
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut d) = app.dialog.take() else {
-        // only now: in the picture that closed the dialog, nothing behind it takes the keyboard yet
-        if let Some(before) = app.before_dialog.take() {
-            ctx.memory_mut(|m| m.request_focus(before));
+        // `look::dialog` would go back to the row with the same number: that may be another one by now, or gone
+        if std::mem::take(&mut app.from_row)
+            && let Some(row) = crate::view::row_focus(ctx)
+        {
+            ctx.memory_mut(|m| m.request_focus(row));
             app.stay_on_row(ctx);
             ctx.request_repaint();
         }
         return;
     };
-    let mut f = Face { close: false, fresh: std::mem::take(&mut app.fresh_dialog) };
-    // a second one in the place of the first has nothing of its own to go back to
-    if f.fresh && app.before_dialog.is_none() {
-        app.before_dialog = ctx.memory(|m| m.focused());
-    }
+    app.from_row |= crate::view::on_row(ctx);
+    let mut close = false;
     let head = match &d {
         Dialog::Delete(q) if q.for_good => {
             format!("{}  {}", icon::WARNING, t("Endgültig löschen?", "Delete for good?"))
@@ -49,18 +30,18 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Text { title, bad, .. } => format!("{}  {title}", if *bad { icon::WARNING } else { icon::INFO }),
     };
     let r = rust_bausteine::look::dialog(ctx, &head, 500.0, |ui| match &mut d {
-        Dialog::Delete(q) => confirm(app, ui, &mut f, q),
-        Dialog::Text { lines, .. } => message(ui, &mut f, lines),
+        Dialog::Delete(q) => confirm(app, ui, &mut close, q),
+        Dialog::Text { lines, .. } => message(ui, &mut close, lines),
     });
-    if f.close || r.should_close() {
+    if close || r.should_close() {
         ctx.request_repaint();
     } else if app.dialog.is_none() {
         app.dialog = Some(d);
     }
 }
 
-fn confirm(app: &mut App, ui: &mut Ui, f: &mut Face, q: &mut Question) {
-    let Some(tree) = app.tree.clone() else { return f.close = true };
+fn confirm(app: &mut App, ui: &mut Ui, close: &mut bool, q: &mut Question) {
+    let Some(tree) = app.tree.clone() else { return *close = true };
     let p = pal(ui);
     let (mut sum, mut n) = (0, 0);
     for &i in &q.list {
@@ -88,11 +69,11 @@ fn confirm(app: &mut App, ui: &mut Ui, f: &mut Face, q: &mut Question) {
         ui.checkbox(&mut q.never, t("Beim Papierkorb nicht mehr nachfragen", "Do not ask again for the recycle bin"));
     }
     rust_bausteine::look::buttons(ui, |ui| {
-        if yes_or_no(ui, f, q.for_good) {
+        if yes_or_no(ui, close, q.for_good) {
             // a search may have ended since: then what it says comes first, and is asked for again
             let lost = tree.lost(&q.list);
             if lost > q.lost {
-                (q.lost, f.close, app.fresh_dialog) = (lost, false, true);
+                (q.lost, *close) = (lost, false);
                 return;
             }
             app.set.ask_bin = !q.never;
@@ -138,29 +119,26 @@ fn path_and_size(ui: &mut Ui, path: &str, size: u64) {
     });
 }
 
-/// The buttons below the question. When deleting for good, Enter must not do it at once: "Cancel" has the keyboard.
-fn yes_or_no(ui: &mut Ui, f: &mut Face, for_good: bool) -> bool {
+/// The buttons below the question. When deleting for good, Enter must not do it at once: `look::dialog` puts the
+/// keyboard on "Cancel".
+fn yes_or_no(ui: &mut Ui, close: &mut bool, for_good: bool) -> bool {
     let go = if for_good {
         rust_bausteine::look::danger_button(ui, t("Endgültig löschen", "Delete for good"))
     } else {
         rust_bausteine::look::main_button(ui, t("In den Papierkorb", "Recycle"))
     };
-    let go = f.closes(go, !for_good);
     let no = rust_bausteine::look::button(ui, t("Abbrechen", "Cancel"));
-    f.closes(no, for_good);
-    go
+    *close |= go.clicked() || no.clicked();
+    go.clicked()
 }
 
-fn message(ui: &mut Ui, f: &mut Face, lines: &[String]) {
+fn message(ui: &mut Ui, close: &mut bool, lines: &[String]) {
     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
         for l in lines.iter().take(200) {
             ui.add(egui::Label::new(l).wrap().selectable(true));
         }
     });
-    rust_bausteine::look::buttons(ui, |ui| {
-        let ok = rust_bausteine::look::main_button(ui, "OK");
-        f.closes(ok, true)
-    });
+    *close |= rust_bausteine::look::buttons(ui, |ui| rust_bausteine::look::main_button(ui, "OK").clicked());
 }
 
 #[cfg(test)]

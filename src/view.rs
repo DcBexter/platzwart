@@ -2,8 +2,8 @@
 
 use crate::app::{Act, App, MOST_ROWS, NAME, Sort, Tab};
 use crate::look::{
-    Pal, bold, bytes, context_menu, count, date, decimal, files, icon, icons, menu_bar, menu_button, pal, percent,
-    share_color, step, t, title,
+    BandButton, Pal, bold, bytes, context_menu, count, date, decimal, files, icon, icons, menu_bar, menu_button,
+    menu_check, menu_radio, pal, percent, share_color, step, t, title,
 };
 use crate::scan::{Drive, Way};
 use crate::settings::Settings;
@@ -27,8 +27,8 @@ const ARROW: f32 = 18.0;
 /// Title, width, whether it stands at the right. The first column takes what the others leave.
 type Col = (&'static str, f32, bool);
 
-/// Sign, name, what it says under the mouse, whether it can be used, colour of the sign, what it does.
-type Tool = (&'static str, &'static str, &'static str, bool, Color32, Act);
+/// What it says under the mouse, whether it can be used, what it does.
+type Tool = (BandButton<'static>, &'static str, bool, Act);
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
@@ -255,27 +255,33 @@ impl App {
     // ---- bars
 
     fn tools(&mut self, ui: &mut Ui) {
-        let p = pal(ui);
-        // in a narrow window they stand closer together; were that not enough, the last ones in a second row
-        ui.horizontal_wrapped(|ui| {
-            let tight = ui.available_width() < TOOLS;
-            // look: half a step is the least that keeps the words apart
-            ui.spacing_mut().item_spacing = vec2(if tight { step::XS / 2.0 } else { step::XS }, 0.0);
-            for (i, group) in self.tool_groups(ui.visuals().text_color(), p).into_iter().enumerate() {
+        let mut groups = self.tool_groups(pal(ui)).into_iter();
+        let acts = &mut self.acts;
+        ui.horizontal(|ui| {
+            // a second row would leave a small window no room for the list
+            let most = if ui.available_width() < TOOLS { 3 } else { groups.len() };
+            ui.spacing_mut().item_spacing.x = step::XS;
+            for (i, group) in groups.by_ref().take(most).enumerate() {
                 if i > 0 {
-                    divider(ui, tight);
+                    ui.separator();
                 }
-                for (sign, name, tip, on, color, act) in group {
-                    if tool(ui, sign, name, tip, on, color, tight) {
-                        self.acts.push(act);
-                    }
-                }
+                tools_of(ui, acts, group);
+            }
+            if groups.len() > 0 {
+                ui.separator();
+                // so that it fits at the least width a window can have
+                ui.spacing_mut().button_padding.x = step::S;
+                let more = t("Mehr", "More");
+                let menu = menu_button(ui, format!("{more} {}", icon::CARET_DOWN), |ui| {
+                    groups.for_each(|group| tools_of(ui, acts, group));
+                });
+                menu.response.accessible_name(more);
             }
         });
     }
 
     /// With a line between the groups.
-    fn tool_groups(&self, normal: Color32, p: &Pal) -> [Vec<Tool>; 5] {
+    fn tool_groups(&self, p: &Pal) -> [Vec<Tool>; 5] {
         let free = !self.busy();
         let any = free && !self.sel.is_empty();
         let idle = self.job.is_none();
@@ -283,72 +289,65 @@ impl App {
         let zoomed = self.tree.as_ref().is_some_and(|t| t.root != self.tiles.root);
         let explorer = if cfg!(windows) { "Explorer" } else { t("Ordner", "Folder") };
         let read = if self.scan.is_some() {
-            (icon::X, t("Abbrechen", "Cancel"), "", true, normal, Act::Stop)
+            (BandButton::new(icon::X, t("Abbrechen", "Cancel")), "", true, Act::Stop)
         } else {
-            (icon::ARROW_CLOCKWISE, t("Neu einlesen", "Read again"), "F5", free, normal, Act::Rescan)
+            (BandButton::new(icon::ARROW_CLOCKWISE, t("Neu einlesen", "Read again")), "F5", free, Act::Rescan)
         };
         [
             vec![
                 (
-                    icon::HOUSE,
-                    t("Laufwerke", "Drives"),
+                    BandButton::new(icon::HOUSE, t("Laufwerke", "Drives")),
                     t("Anderes Laufwerk oder anderen Ordner wählen", "Choose another drive or folder"),
                     idle,
-                    normal,
                     Act::Home,
                 ),
                 read,
             ],
             vec![
                 (
-                    icon::TRASH,
-                    t("Papierkorb", "Recycle"),
+                    BandButton::new(icon::TRASH, t("Papierkorb", "Recycle")),
                     t("Auswahl in den Papierkorb verschieben (Entf)", "Move the selection to the recycle bin (Del)"),
                     any,
-                    p.accent,
                     Act::Delete { for_good: false },
                 ),
                 (
-                    icon::ERASER,
-                    t("Löschen", "Delete"),
+                    BandButton::new(icon::ERASER, t("Löschen", "Delete")).color(p.danger),
                     t("Auswahl endgültig löschen (Umschalt+Entf)", "Delete the selection for good (Shift+Del)"),
                     any,
-                    p.danger,
                     Act::Delete { for_good: true },
                 ),
             ],
             vec![
-                (icon::ARROW_SQUARE_OUT, t("Öffnen", "Open"), "", one, normal, Act::Open),
-                (icon::FOLDER_OPEN, explorer, show_name(), one, normal, Act::Show),
+                (BandButton::new(icon::ARROW_SQUARE_OUT, t("Öffnen", "Open")), "", one, Act::Open),
+                (BandButton::new(icon::FOLDER_OPEN, explorer), show_name(), one, Act::Show),
                 (
-                    icon::COPY,
-                    t("Pfad", "Path"),
+                    BandButton::new(icon::COPY, t("Pfad", "Path")),
                     t("Pfad kopieren (Strg+C)", "Copy the path (Ctrl+C)"),
                     one,
-                    normal,
                     Act::CopyPath,
                 ),
-                (icon::INFO, t("Eigenschaften", "Properties"), "Alt+Enter", one, normal, Act::Properties),
+                (BandButton::new(icon::INFO, t("Eigenschaften", "Properties")), "Alt+Enter", one, Act::Properties),
             ],
             vec![
                 (
-                    icon::MAGNIFYING_GLASS_PLUS,
-                    t("Vergrößern", "Zoom in"),
+                    BandButton::new(icon::MAGNIFYING_GLASS_PLUS, t("Vergrößern", "Zoom in")),
                     t("Nur den gewählten Ordner auf der Karte zeigen", "Show only the chosen folder on the map"),
                     one && self.set.map,
-                    normal,
                     Act::Zoom(self.cur),
                 ),
                 (
-                    icon::MAGNIFYING_GLASS_MINUS,
-                    t("Verkleinern", "Zoom out"),
+                    BandButton::new(icon::MAGNIFYING_GLASS_MINUS, t("Verkleinern", "Zoom out")),
                     t("Eine Ebene höher (Rücktaste)", "One level up (Backspace)"),
                     zoomed && self.set.map,
-                    normal,
                     Act::ZoomOut,
                 ),
             ],
-            vec![(icon::MAGNIFYING_GLASS, t("Suchen", "Search"), t("Strg+F", "Ctrl+F"), true, normal, Act::Search)],
+            vec![(
+                BandButton::new(icon::MAGNIFYING_GLASS, t("Suchen", "Search")),
+                t("Strg+F", "Ctrl+F"),
+                true,
+                Act::Search,
+            )],
         ]
     }
 
@@ -891,32 +890,37 @@ fn way_text(way: Way) -> &'static str {
 /// True when something was changed.
 fn view_menu(ui: &mut Ui, set: &mut Settings) -> bool {
     let mut changed = false;
-    changed |= ui.checkbox(&mut set.types, t("Dateitypen", "File types")).changed();
-    changed |= ui.checkbox(&mut set.map, t("Kachelkarte", "Tile map")).changed();
-    changed |= ui.checkbox(&mut set.names, t("Ordnernamen auf der Karte", "Folder names on the map")).changed();
-    changed |= ui.checkbox(&mut set.free, t("Freier Speicher auf der Karte", "Free space on the map")).changed();
+    changed |= menu_check(ui, &mut set.types, t("Dateitypen", "File types"), "").changed();
+    changed |= menu_check(ui, &mut set.map, t("Kachelkarte", "Tile map"), "").changed();
+    changed |= menu_check(ui, &mut set.names, t("Ordnernamen auf der Karte", "Folder names on the map"), "").changed();
+    changed |= menu_check(ui, &mut set.free, t("Freier Speicher auf der Karte", "Free space on the map"), "").changed();
     ui.separator();
     for (key, name) in [
         ("", t("Farben wie im System", "Colours of the system")),
         ("light", t("Hell", "Light")),
         ("dark", t("Dunkel", "Dark")),
     ] {
-        changed |= ui.radio_value(&mut set.theme, key.into(), name).changed();
+        if menu_radio(ui, set.theme == key, name, "").clicked() && set.theme != key {
+            (set.theme, changed) = (key.into(), true);
+        }
     }
     ui.separator();
     for (key, name) in
         [("", t("Sprache wie im System", "Language of the system")), ("de", "Deutsch"), ("en", "English")]
     {
-        changed |= ui.radio_value(&mut set.language, key.into(), name).changed();
+        if menu_radio(ui, set.language == key, name, "").clicked() && set.language != key {
+            (set.language, changed) = (key.into(), true);
+        }
     }
     ui.separator();
     if sys::CAN_ELEVATE {
         let name =
             t("Für ganze Laufwerke Administratorrechte anfordern", "Ask for administrator rights for whole drives");
-        changed |= ui.checkbox(&mut set.ask_admin, name).changed();
+        changed |= menu_check(ui, &mut set.ask_admin, name, "").changed();
     }
     changed |=
-        ui.checkbox(&mut set.ask_bin, t("Vor dem Papierkorb nachfragen", "Ask before using the recycle bin")).changed();
+        menu_check(ui, &mut set.ask_bin, t("Vor dem Papierkorb nachfragen", "Ask before using the recycle bin"), "")
+            .changed();
     changed
 }
 
@@ -1012,38 +1016,17 @@ fn tab_button(ui: &mut Ui, name: &str, on: bool) -> bool {
     r.clicked()
 }
 
-/// A button of the tool bar: a sign with a word below it.
-fn tool(ui: &mut Ui, sign: &str, name: &str, tip: &str, on: bool, color: Color32, tight: bool) -> bool {
-    let p = pal(ui);
-    let ink = ui.visuals().text_color();
-    let (sense, ink, color) = if on {
-        (Sense::click(), ink, color)
-    } else {
-        (Sense::hover(), ink.gamma_multiply(0.5), color.gamma_multiply(0.4))
-    };
-    let g = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.0), ink);
-    let wide = if tight { g.size().x + 6.0 } else { (g.size().x + 16.0).max(62.0) };
-    let (rect, r) = ui.allocate_exact_size(vec2(wide, 50.0), sense);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
-    if on && (r.hovered() || r.has_focus()) {
-        let edge = if r.has_focus() { Stroke::new(1.0, p.accent) } else { Stroke::NONE };
-        ui.painter().rect(
-            rect,
-            6.0,
-            if r.is_pointer_button_down_on() { p.selected } else { p.hover },
-            edge,
-            StrokeKind::Inside,
-        );
+/// Large in the tool bar, entries in a menu.
+fn tools_of(ui: &mut Ui, acts: &mut Vec<Act>, group: Vec<Tool>) {
+    for (button, tip, on, act) in group {
+        let mut r = ui.add_enabled(on, button);
+        if !tip.is_empty() {
+            r = r.on_hover_text(tip).on_disabled_hover_text(tip);
+        }
+        if r.clicked() {
+            acts.push(act);
+        }
     }
-    ui.painter().text(rect.center_top() + vec2(0.0, 17.0), Align2::CENTER_CENTER, sign, icons(19.0), color);
-    ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + 31.0), g, ink);
-    let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
-    r.clicked()
-}
-
-fn divider(ui: &mut Ui, tight: bool) {
-    let (r, _) = ui.allocate_exact_size(vec2(if tight { 5.0 } else { 9.0 }, 50.0), Sense::hover());
-    ui.painter().vline(r.center().x, r.shrink2(vec2(0.0, 7.0)).y_range(), Stroke::new(1.0, pal(ui).line));
 }
 
 fn item(ui: &mut Ui, acts: &mut Vec<Act>, on: bool, name: &str, key: &str, act: impl FnOnce() -> Act) {
@@ -1110,6 +1093,11 @@ fn row_key() -> egui::Id {
 /// The row of a list that had the keyboard last.
 pub fn row_focus(ctx: &egui::Context) -> Option<egui::Id> {
     ctx.data(|d| d.get_temp(row_key()))
+}
+
+/// Whether a row of the list has the keyboard.
+pub fn on_row(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused()).is_some_and(|f| row_focus(ctx) == Some(f))
 }
 
 fn paint_row(ui: &Ui, r: &Response, chosen: bool, current: bool) {
@@ -1433,8 +1421,7 @@ fn table(
     if let Some(y) = to.and_then(|at| scroll_to(at, ui.data(|d| d.get_temp(key)).unwrap_or(0.0), high)) {
         area = area.vertical_scroll_offset(y);
     }
-    let focus = ui.memory(|m| m.focused());
-    let follow = to.filter(|_| focus.is_some() && focus == row_focus(ui.ctx()));
+    let follow = to.filter(|_| on_row(ui.ctx()));
     let seen = area.show_rows(ui, ROW, rows, |ui, range| {
         let stop = cur.map(|cur| range.clone().find(|&i| cur(i)).unwrap_or(range.start));
         for i in range {
@@ -1466,13 +1453,11 @@ pub mod tests {
         out
     }
 
+    /// The key goes down and up again.
     pub fn press(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
-        vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
-    }
-
-    /// Whether a row of the list has the keyboard.
-    fn on_row(ctx: &egui::Context) -> bool {
-        ctx.memory(|m| m.focused()).is_some_and(|f| row_focus(ctx) == Some(f))
+        [true, false]
+            .map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers })
+            .into()
     }
 
     fn tab_to_list(app: &mut App, ctx: &egui::Context, size: egui::Vec2) {
@@ -1581,6 +1566,57 @@ pub mod tests {
                 assert!(tab == Tab::Files || row, "{tab:?}: no row in sight");
                 assert_eq!(heights, [1, 1], "{tab:?}: the line about the drive");
             }
+        }
+        crate::text::ENGLISH.set(false);
+    }
+
+    /// In a narrow window the last tools are in a menu, and each is locked as it would be beside the others.
+    #[test]
+    fn every_tool_can_be_reached() {
+        let words = [
+            ["Laufwerke", "Neu einlesen", "Papierkorb", "Löschen", "Öffnen", "Pfad", "Eigenschaften"],
+            ["Drives", "Read again", "Recycle", "Delete", "Open", "Path", "Properties"],
+        ];
+        let last = [["Vergrößern", "Verkleinern", "Suchen"], ["Zoom in", "Zoom out", "Search"]];
+        let margins = 2.0 * step::S;
+        for (english, width) in [(false, 720.0), (true, 720.0), (false, TOOLS + margins), (true, TOOLS + margins)] {
+            crate::text::ENGLISH.set(english);
+            let ctx = egui::Context::default();
+            let mut app = small(&ctx, "Wurzel");
+            (app.cur, app.sel) = (1, [1].into());
+            ctx.enable_accesskit();
+            let mut buttons = |events| {
+                run(&mut app, &ctx, vec2(width, 460.0), events);
+                run(&mut app, &ctx, vec2(width, 460.0), Vec::new());
+                let out = run(&mut app, &ctx, vec2(width, 460.0), Vec::new());
+                let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+                let named = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button);
+                let named = named.filter_map(|(_, n)| Some((n.label()?.to_string(), !n.is_disabled(), n.bounds()?)));
+                named.collect::<Vec<_>>()
+            };
+            let state = |all: &[(String, bool, egui::accesskit::Rect)], name: &str| {
+                let found = all.iter().find(|b| b.0 == name);
+                found.inspect(|b| assert!(b.2.x1 <= (width - step::S) as f64, "{b:?} in {width}")).map(|b| b.1)
+            };
+            let more = t("Mehr", "More");
+            let mut all = buttons(Vec::new());
+            for name in words[english as usize] {
+                assert_eq!(state(&all, name), Some(true), "{name}: {all:?}");
+            }
+            assert_eq!(state(&all, more).is_some(), width == 720.0, "{all:?}");
+            if let Some(b) = all.iter().find(|b| b.0 == more) {
+                let pos = pos2((b.2.x0 + b.2.x1) as f32 / 2.0, (b.2.y0 + b.2.y1) as f32 / 2.0);
+                let click = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                buttons(vec![egui::Event::PointerMoved(pos), click(true)]);
+                all = buttons(vec![click(false)]);
+            }
+            let last = last[english as usize].map(|name| state(&all, name));
+            assert_eq!(last, [Some(true), Some(false), Some(true)], "{width}: {all:?}");
         }
         crate::text::ENGLISH.set(false);
     }

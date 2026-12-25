@@ -5,7 +5,7 @@
 - **Löschfrage im Terminal:** Alle Warnungen und Tasten sind auch in kleinen Terminals zu sehen. Reicht der Platz nicht, wird nichts gelöscht.
 - **Nicht lesbare Ordner:** Fenster und Terminal-Liste sagen jetzt, was in der Summe fehlt.
 - **Tastatur und Vorlesen:** Die Listen im Fenster lassen sich ganz mit der Tastatur bedienen, und es ist zu sehen, wo man gerade ist. Bildschirmvorleser nennen auch Größe, Anteil und Sortierung.
-- **Schmale Fenster:** Kein Knopf wird mehr abgeschnitten. Im Terminal haben Namen mehr Platz, und gekürzte sind an „…“ zu erkennen.
+- **Schmale Fenster:** Kein Knopf wird mehr abgeschnitten. Was in der Werkzeugleiste keinen Platz hat, steht unter „Mehr“. Im Terminal haben Namen mehr Platz, und gekürzte sind an „…“ zu erkennen.
 - **Alle Tasten im Terminal:** Die Taste `?` zeigt sie auf einen Blick.
 - **Netzlaufwerke:** Das Fenster bleibt bedienbar, wenn eines nicht antwortet.
 - **Suche nach Updates:** Einmal abgeschaltet, bleibt sie aus, auch wenn die Datei mit den Einstellungen beschädigt ist.
@@ -21,7 +21,7 @@
 - **Question before deleting in the terminal:** All warnings and keys can be seen in small terminals too. If there is not enough room, nothing is deleted.
 - **Unreadable folders:** The window and the list in the terminal now say what is missing from the sum.
 - **Keyboard and screen readers:** The lists in the window can be used entirely with the keyboard, and you can see where you are. Screen readers also say size, share and order.
-- **Narrow windows:** No button is cut off any more. In the terminal names have more room, and shortened ones end with “…”.
+- **Narrow windows:** No button is cut off any more. What has no room in the tool bar is under “More”. In the terminal names have more room, and shortened ones end with “…”.
 - **All keys in the terminal:** The key `?` shows them at a glance.
 - **Network drives:** The window keeps responding when one of them does not answer.
 - **Looking for updates:** Once switched off it stays off, even if the settings file is damaged.
