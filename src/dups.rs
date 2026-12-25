@@ -149,6 +149,9 @@ mod tests {
         }
         std::fs::write(dir.join("k1"), "gleich").unwrap();
         std::fs::write(dir.join("k2"), "gleich").unwrap();
+        // the same file by another name is no copy: deleting it frees nothing
+        std::fs::hard_link(dir.join("k1"), dir.join("b/k1")).unwrap();
+        std::fs::hard_link(dir.join("eins"), dir.join("b/eins")).unwrap();
         let (t, _) = crate::scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap();
         let t = Arc::new(t);
         // the threads all share are busy, and the search does not need them

@@ -696,6 +696,30 @@ pub mod tests {
     }
 
     #[test]
+    fn after_a_stop_nothing_more_goes() {
+        let dir = folder("platzwart-abbruch-");
+        let files = ["a", "b", "c"].map(|name| dir.join(name));
+        for file in &files {
+            std::fs::write(file, "x").unwrap();
+        }
+        let (told, first) = mpsc::channel();
+        let (go_on, wait) = mpsc::channel::<()>();
+        // stands still after the first one until it was told to stop
+        let wake = move || {
+            let _ = told.send(());
+            let _ = wait.recv();
+        };
+        let job = work(text(&dir), led_to(&dir), files.iter().map(|f| going(1, f)).collect(), true, wake);
+        first.recv().unwrap();
+        job.stop.store(true, Relaxed);
+        drop(go_on);
+        let done = job.rx.recv().unwrap();
+        assert!(done.len() == 1 && done[0].gone && job.at.load(Relaxed) == 1);
+        assert_eq!(files.each_ref().map(|f| f.exists()), [false, true, true]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn only_what_is_still_a_copy_goes() {
         let write = |name: &'static str| move |dir: &Path| std::fs::write(dir.join(name), "neu").unwrap();
         // changed, but as long as before
