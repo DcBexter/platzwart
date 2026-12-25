@@ -35,7 +35,7 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 - **Windows 10/11:** [Platzwart-Setup.exe](../../releases/latest/download/Platzwart-Setup.exe) herunterladen, starten und auf **Installieren** klicken. Danach liegt das Programm auf dem Desktop und im Startmenü. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
 - **Windows ohne Installation:** [Platzwart.exe](../../releases/latest/download/Platzwart.exe) herunterladen und starten.
 - **Ubuntu ab 22.04, Debian ab 12:** [Platzwart-Linux-amd64.deb](../../releases/latest/download/Platzwart-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Platzwart-Linux-amd64.deb` installieren.
-- **Fedora, openSUSE:** [Platzwart-Linux-x86_64.rpm](../../releases/latest/download/Platzwart-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Platzwart-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Platzwart-Linux-x86_64.rpm`.
+- **Fedora, openSUSE, Red Hat Enterprise Linux, AlmaLinux und Rocky Linux ab 9:** [Platzwart-Linux-x86_64.rpm](../../releases/latest/download/Platzwart-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Platzwart-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Platzwart-Linux-x86_64.rpm`.
 - **Nur fürs Windows-Terminal:** [platzwart-cli.exe](../../releases/latest/download/platzwart-cli.exe) herunterladen und dort starten.
 - **Anderes Linux:** [Platzwart-Linux-x86_64.tar.gz](../../releases/latest/download/Platzwart-Linux-x86_64.tar.gz) entpacken und `bin/platzwart --window` starten.
 
