@@ -490,6 +490,18 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_that_breaks_off_has_the_mark() {
+        let access = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | SYNCHRONIZE).clone();
+        // it can be opened, but its list cannot be read
+        let open = access.clone().custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(std::env::temp_dir()).unwrap();
+        let p = Progress::default();
+        let w = Walk { p: &p, next: AtomicU32::new(1), locals: vec![Default::default()], ntfs: true, cluster: 4096 };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        pool.scope(|s| s.spawn(|s| w.list(s, open.into(), 7)));
+        assert_eq!(w.locals[0].lock().unwrap().denied, [7]);
+    }
+
+    #[test]
     fn only_folders() {
         let not = |path: &str| folders(path, &Progress::default()).err().unwrap();
         assert_eq!(not(&std::env::current_exe().unwrap().display().to_string()), "Das ist kein Ordner.");

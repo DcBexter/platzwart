@@ -275,6 +275,43 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn lock(folder: &std::path::Path, on: bool) {
+        #[cfg(windows)]
+        {
+            let args = if on { ["/deny", "*S-1-1-0:F"] } else { ["/remove:d", "*S-1-1-0"] };
+            assert!(std::process::Command::new("icacls").arg(folder).args(args).output().unwrap().status.success());
+        }
+        #[cfg(not(windows))]
+        {
+            let rights = std::os::unix::fs::PermissionsExt::from_mode(if on { 0 } else { 0o755 });
+            std::fs::set_permissions(folder, rights).unwrap();
+        }
+    }
+
+    /// The folders get new numbers after the walk, and the mark must go along.
+    #[test]
+    fn the_folder_that_is_locked_has_the_mark() {
+        // nothing is locked for an administrator
+        if sys::is_admin() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("platzwart-zu-{}", std::process::id()));
+        for i in 0..40 {
+            std::fs::create_dir_all(dir.join(format!("{i}")).join("innen").join("tief")).unwrap();
+        }
+        let locked = dir.join("20").join("innen");
+        lock(&locked, true);
+        let read = || {
+            let t = scan(dir.to_str().unwrap(), false, &Progress::default()).unwrap().0;
+            let marked = (0..t.nodes.len() as u32).filter(|&i| t.node(i).is(crate::tree::DENIED));
+            marked.map(|i| t.path_of(i)).collect::<Vec<_>>()
+        };
+        let found: Vec<_> = (0..10).map(|_| read()).collect();
+        lock(&locked, false);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.iter().all(|marked| *marked == [locked.clone()]), "{found:?}");
+    }
+
     /// Whichever thread is faster: files alike keep their order, and the same name of a file is the one that counts.
     #[test]
     fn finds_the_same_each_time() {

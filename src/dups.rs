@@ -193,4 +193,17 @@ mod tests {
         assert_eq!(start(t, 1000, || {}).rx.recv().unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn groups_alike_keep_their_order() {
+        let dir = std::env::temp_dir().join(format!("platzwart-reihe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..20u8 {
+            std::fs::write(dir.join(format!("{i:02}")), [i % 10; 9]).unwrap();
+        }
+        let (t, _) = crate::scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap();
+        let found = start(Arc::new(t), 1, || {}).rx.recv().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.len() == 10 && found.is_sorted_by_key(|g| g.ids[0]), "{found:?}");
+    }
 }

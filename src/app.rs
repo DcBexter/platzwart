@@ -1138,6 +1138,28 @@ mod tests {
         assert!(app.job.is_none() && matches!(&app.dialog, Some(Dialog::Delete(q)) if q.lost == 1));
     }
 
+    /// The window hands the groups on to the check whether a copy still is one.
+    #[test]
+    fn a_changed_copy_stays() {
+        let dir = std::env::temp_dir().join(format!("platzwart-fenster-kopie-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a", "b"] {
+            std::fs::write(dir.join(name), "gleich").unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut app = with_copies(&ctx);
+        let tree = Arc::new(scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap().0);
+        app.groups = Some(dups::start(tree.clone(), 1, || {}).rx.recv().unwrap());
+        app.tree = Some(tree.clone());
+        std::fs::write(dir.join("b"), "anders!").unwrap();
+        let a = tree.kids(0).iter().copied().find(|&i| tree.name(i) == "a").unwrap();
+        app.delete(&ctx, vec![a], true);
+        app.job.take().unwrap().rx.recv().unwrap();
+        let there = dir.join("a").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(there);
+    }
+
     /// The whole way through the window without a screen: read, choose, delete, search, find duplicates.
     #[test]
     fn a_session() {
