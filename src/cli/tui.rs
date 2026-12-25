@@ -369,18 +369,7 @@ impl Tui {
         self.note.clear();
         self.bad = false;
         if let Some(ask) = self.ask.take() {
-            // what cannot be undone wants more than the key that opens folders
-            if matches!(k.code, KeyCode::Char('j' | 'y')) || k.code == KeyCode::Enter && !ask.for_good {
-                // a search may have ended since: then what it says comes first, and is asked for again
-                let lost = self.tree.as_ref().map_or(0, |t| t.lost(&ask.ids));
-                if ask.seen && lost <= ask.lost {
-                    self.delete(ask);
-                } else {
-                    // it is still there once the terminal is larger
-                    self.ask = Some(Ask { lost, ..ask });
-                }
-            }
-            return;
+            return self.answer(ask, k);
         }
         if self.about.is_some() {
             return self.key_about(k);
@@ -399,6 +388,23 @@ impl Tui {
             return j.stop.store(true, Relaxed);
         }
         self.key_list(k);
+    }
+
+    /// Any key but a yes is a no.
+    fn answer(&mut self, ask: Ask, k: KeyEvent) {
+        // what cannot be undone wants more than the key that opens folders
+        let yes = matches!(k.code, KeyCode::Char('j' | 'y')) || k.code == KeyCode::Enter && !ask.for_good;
+        if !yes {
+            return;
+        }
+        // a search may have ended since: then what it says comes first, and is asked for again
+        let lost = self.tree.as_ref().map_or(0, |t| t.lost(&ask.ids));
+        if ask.seen && lost <= ask.lost {
+            self.delete(ask);
+        } else {
+            // it is still there once the terminal is larger
+            self.ask = Some(Ask { lost, ..ask });
+        }
     }
 
     fn key_list(&mut self, k: KeyEvent) {
@@ -1060,8 +1066,8 @@ fn folded(line: &Line, width: usize) -> Vec<Line<'static>> {
     rows.into_iter().map(|row| Line::styled(row, style)).collect()
 }
 
-/// Says whether all that must be known before a yes is on the screen. Of the names, only as many are shown as there is room for.
-fn question(f: &mut Frame, tree: &Tree, ask: &Ask) -> bool {
+/// What must be known before a yes, apart from the names.
+fn warnings(tree: &Tree, ask: &Ask) -> Vec<Line<'static>> {
     let (mut size, mut n) = (0, 0);
     for &i in &ask.ids {
         let x = tree.node(i);
@@ -1082,6 +1088,34 @@ fn question(f: &mut Frame, tree: &Tree, ask: &Ask) -> bool {
     } else {
         text.push(t("Umschalt+Entf löscht endgültig.", "Shift+Del deletes for good.").dim().into());
     }
+    text
+}
+
+/// Each name with its folder below, as many as there are rows for; if need be the first name alone. None if not even that fits.
+fn names(tree: &Tree, ids: &[u32], wide: usize, room: usize) -> Option<Vec<Line<'static>>> {
+    let more = |shown: usize| usize::from(ids.len() > shown);
+    if room < 1 + more(1) {
+        return None;
+    }
+    // with an empty row before the keys
+    let pairs = (1..=ids.len().min(3)).rev().find(|&n| 2 * n + more(n) < room);
+    let mut names = Vec::new();
+    for &i in &ids[..pairs.unwrap_or(1)] {
+        names.push(Line::from(start_of(entry_name(tree, i), wide).bold()));
+        if pairs.is_some() {
+            let folder = harmless(&tree.path_of(tree.node(i).parent).display().to_string());
+            names.push(Line::from(end_of(folder, wide)).dim());
+        }
+    }
+    let rest = ids.len() - pairs.unwrap_or(1);
+    if rest > 0 {
+        names.push(format!("… {} {}", t("und weitere:", "and more:"), count(rest as u64)).into());
+    }
+    Some(names)
+}
+
+/// Says whether all that must be known before a yes is on the screen. Of the names, only as many are shown as there is room for.
+fn question(f: &mut Frame, tree: &Tree, ask: &Ask) -> bool {
     let yes = if ask.for_good { t("j", "y") } else { "Enter" };
     let keys = Line::from(vec![yes.cyan(), t(" ja   ", " yes   ").into(), "Esc".cyan(), t(" nein", " no").into()]);
     let title = if ask.for_good {
@@ -1094,10 +1128,10 @@ fn question(f: &mut Frame, tree: &Tree, ask: &Ask) -> bool {
     let width = all.width.min(70);
     // without the frame, and beside the text a column on each side
     let (wide, high) = (width.saturating_sub(4) as usize, all.height.saturating_sub(2) as usize);
-    let mut text: Vec<Line> = text.iter().flat_map(|line| folded(line, wide)).chain([keys]).collect();
-    let more = |shown: usize| usize::from(ask.ids.len() > shown);
+    let mut text: Vec<Line> = warnings(tree, ask).iter().flat_map(|line| folded(line, wide)).chain([keys]).collect();
     let room = high.saturating_sub(text.len());
-    if room < 1 + more(1) || text.iter().any(|line| line.width() > wide) || columns(title) + 2 > width as usize {
+    let fits = text.iter().all(|line| line.width() <= wide) && columns(title) + 2 <= width as usize;
+    let Some(names) = names(tree, &ask.ids, wide, room).filter(|_| fits) else {
         let small = t(
             "Das Terminal ist zu klein für die Löschfrage. Bitte vergrößern. Esc bricht ab.",
             "The terminal is too small to ask about deleting. Please make it larger. Esc cancels.",
@@ -1105,22 +1139,7 @@ fn question(f: &mut Frame, tree: &Tree, ask: &Ask) -> bool {
         f.render_widget(Clear, all);
         f.render_widget(Paragraph::new(small.red().bold()).wrap(Wrap { trim: true }), all);
         return false;
-    }
-
-    // each name with its folder below, and an empty row before the keys; if need be the first name alone
-    let pairs = (1..=ask.ids.len().min(3)).rev().find(|&n| 2 * n + more(n) < room);
-    let mut names = Vec::new();
-    for &i in &ask.ids[..pairs.unwrap_or(1)] {
-        names.push(Line::from(start_of(entry_name(tree, i), wide).bold()));
-        if pairs.is_some() {
-            let folder = harmless(&tree.path_of(tree.node(i).parent).display().to_string());
-            names.push(Line::from(end_of(folder, wide)).dim());
-        }
-    }
-    let rest = ask.ids.len() - pairs.unwrap_or(1);
-    if rest > 0 {
-        names.push(format!("… {} {}", t("und weitere:", "and more:"), count(rest as u64)).into());
-    }
+    };
     if names.len() < room {
         text.insert(text.len() - 1, Line::default());
     }
