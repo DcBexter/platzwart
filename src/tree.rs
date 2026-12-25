@@ -163,6 +163,15 @@ pub struct Tree {
     pub(crate) unlisted: Vec<Group>,
 }
 
+/// What it takes to put deleted entries back into the tree. Holds only for the tree it comes from.
+#[derive(Default)]
+pub struct Taken {
+    /// each entry with where the list of its folder began: it lies elsewhere once the folder was read again
+    places: Vec<(u32, u32)>,
+    /// the groups they or files in them were in, and whether these were shown
+    groups: Vec<(Group, bool)>,
+}
+
 /// The files of one folder never lie in the array of another, so each thread may write its own.
 pub struct Shared<T>(pub *mut T);
 // SAFETY: it only gives away values, by `set`, whose callers must see to it that no two threads write to the same place
@@ -392,6 +401,53 @@ impl Tree {
         }
         self.tidy_lists(touched);
         self.sort_groups();
+    }
+
+    /// To be asked before `remove`, for `bring_back`.
+    pub fn taken(&self, ids: &[u32]) -> Taken {
+        let going: HashSet<u32> = ids.iter().copied().collect();
+        let touched = |g: &&Group| g.ids.iter().any(|&i| self.up(i).any(|a| going.contains(&a)));
+        let shown = self.groups.iter().flatten().filter(touched).map(|g| (g.clone(), true));
+        let groups = shown.chain(self.unlisted.iter().filter(touched).map(|g| (g.clone(), false))).collect();
+        let places = ids.iter().filter(|&&i| i != self.root).map(|&i| (i, self.node(self.node(i).parent).kids));
+        Taken { places: places.collect(), groups }
+    }
+
+    /// Puts entries back that `remove` took out, after they were restored. Returns the folders that were read again in the
+    /// meantime: they have new lists without a place for the entries, and must be read once more.
+    // ponytail: files in those are not in their groups again until the next search
+    pub fn bring_back(&mut self, taken: &Taken, ids: &HashSet<u32>) -> Vec<u32> {
+        let (mut touched, mut again) = (HashSet::new(), HashSet::new());
+        for &(id, place) in taken.places.iter().filter(|p| ids.contains(&p.0)) {
+            let folder = self.node(id).parent;
+            if self.node(folder).is(GONE) || self.node(folder).kids != place {
+                again.extend(self.up(id).find(|&a| !self.node(a).is(GONE)));
+                continue;
+            }
+            self.each_below(id, &mut |n, exts| {
+                if n.is(GONE) && n.ext != NONE {
+                    let e = &mut exts[n.ext as usize];
+                    (e.size, e.alloc, e.files) = (e.size + n.size, e.alloc + n.alloc, e.files + 1);
+                }
+                n.flags &= !GONE;
+            });
+            // the list became shorter when the entry went, so there is room behind it
+            let list = &mut self.nodes[folder as usize];
+            self.kids[(list.kids + list.kid_count) as usize] = id;
+            list.kid_count += 1;
+            let n = *self.node(id);
+            for a in self.above(id) {
+                let p = &mut self.nodes[a as usize];
+                p.size += n.size;
+                p.alloc += n.alloc;
+                p.files += n.files + !n.is_dir() as u32;
+                p.dirs += n.dirs + n.is_dir() as u32;
+                touched.insert(a);
+            }
+        }
+        self.tidy_lists(touched);
+        self.rejoin_groups(&taken.groups);
+        again.into_iter().collect()
     }
 
     /// Leaves out what is gone from the lists of these folders and puts the largest first again.
@@ -672,6 +728,42 @@ pub mod tests {
             assert_eq!((sums(&t, 0), t.kids(0)), ((20, 1, 0), &[2][..]));
             assert_eq!(t.exts.iter().map(|e| e.files).sum::<u32>(), 1);
         }
+    }
+
+    #[test]
+    fn what_was_deleted_can_come_back() {
+        let state = |t: &Tree| {
+            let exts: Vec<_> = t.exts.iter().map(|e| (e.size, e.alloc, e.files)).collect();
+            let kids: Vec<_> = [0, 1, 4].iter().map(|&i| t.kids(i).to_vec()).collect();
+            ([0, 1, 4].map(|i| sums(t, i)), exts, kids, format!("{:?}", t.groups), t.files().count())
+        };
+        let group = |ids: &[u32]| Group { size: 5, ids: ids.into() };
+        for steps in [&[&[5u32][..]][..], &[&[3, 2]], &[&[5], &[4], &[1]], &[&[2], &[3], &[5]]] {
+            let mut t = sample();
+            t.groups = Some(vec![group(&[2, 3, 5])]);
+            let before = state(&t);
+            let mut taken = Vec::new();
+            for ids in steps {
+                taken.push(t.taken(ids));
+                t.remove(ids);
+                assert_ne!(state(&t), before);
+            }
+            for (taken, ids) in taken.iter().zip(steps.iter()).rev() {
+                assert!(t.bring_back(taken, &ids.iter().copied().collect()).is_empty());
+            }
+            assert_eq!(state(&t), before, "{steps:?}");
+            assert!(t.unlisted.is_empty());
+        }
+        // only one of two came back, and its folder was read again
+        let mut t = sample();
+        let taken = t.taken(&[3, 2]);
+        t.remove(&[3, 2]);
+        t.bring_back(&taken, &[2].into());
+        assert_eq!((sums(&t, 0), t.kids(1)), ((25, 2, 2), &[4][..]));
+        t.replace(1, sample()).unwrap();
+        assert_eq!(t.bring_back(&taken, &[3].into()), [1]);
+        t.remove(&[1]);
+        assert_eq!(t.bring_back(&taken, &[3].into()), [0]);
     }
 
     #[test]

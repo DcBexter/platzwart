@@ -1,6 +1,7 @@
 //! How the main window looks: menu, tool bar, the lists and the map of tiles.
 
 use crate::app::{Act, App, MOST_ROWS, NAME, Sort, Tab};
+use crate::dups::{Mark, Spare};
 use crate::look::{
     BandButton, Pal, bold, bytes, context_menu, count, date, decimal, files, icon, icons, menu_bar, menu_button,
     menu_check, menu_radio, pal, percent, share_color, step, t, title,
@@ -20,7 +21,9 @@ use std::sync::atomic::Ordering::Relaxed;
 
 const ROW: f32 = 24.0;
 /// Width of all tools side by side, in the language that takes more.
-const TOOLS: f32 = 880.0;
+const TOOLS: f32 = 960.0;
+/// The same without those that are in the menu then.
+const SOME_TOOLS: f32 = 800.0;
 /// Width of the sign that opens a folder.
 const ARROW: f32 = 18.0;
 
@@ -104,9 +107,12 @@ impl App {
         menu_bar(ui, |ui| {
             let loaded = self.tree.is_some() && self.scan.is_none();
             let one = loaded && self.cur != NONE;
+            let undo = self.tree.is_some() && self.can_undo();
             menu_button(ui, t("Datei", "File"), |ui| self.file_menu(ui, loaded));
             let acts = &mut self.acts;
             menu_button(ui, t("Bearbeiten", "Edit"), |ui| {
+                item(ui, acts, undo, t("Rückgängig", "Undo"), t("Strg+Z", "Ctrl+Z"), || Act::Undo);
+                ui.separator();
                 entry_menu(ui, acts, one, None);
                 ui.separator();
                 item(ui, acts, loaded, t("Dateien suchen", "Search files"), t("Strg+F", "Ctrl+F"), || Act::Search);
@@ -130,8 +136,8 @@ impl App {
     }
 
     fn file_menu(&mut self, ui: &mut Ui, loaded: bool) {
+        let idle = !self.changes_files();
         let acts = &mut self.acts;
-        let idle = self.job.is_none();
         for d in &self.drives {
             let name = format!("{} {}", t("Einlesen:", "Read:"), drive_name(d));
             item(ui, acts, idle, &name, "", || Act::Scan(d.path.clone()));
@@ -259,7 +265,11 @@ impl App {
         let acts = &mut self.acts;
         ui.horizontal_wrapped(|ui| {
             // a second row would leave a small window no room for the list
-            let most = if ui.available_width() < TOOLS { 3 } else { groups.len() };
+            let most = match ui.available_width() {
+                w if w < SOME_TOOLS => 2,
+                w if w < TOOLS => 3,
+                _ => groups.len(),
+            };
             ui.spacing_mut().item_spacing.x = step::XS;
             for (i, group) in groups.by_ref().take(most).enumerate() {
                 if i > 0 {
@@ -284,7 +294,7 @@ impl App {
     fn tool_groups(&self, p: &Pal) -> [Vec<Tool>; 5] {
         let free = !self.busy();
         let any = free && !self.sel.is_empty();
-        let idle = self.job.is_none();
+        let idle = !self.changes_files();
         let one = free && self.cur != NONE;
         let zoomed = self.tree.as_ref().is_some_and(|t| t.root != self.tiles.root);
         let explorer = if cfg!(windows) { "Explorer" } else { t("Ordner", "Folder") };
@@ -309,6 +319,15 @@ impl App {
                     t("Auswahl in den Papierkorb verschieben (Entf)", "Move the selection to the recycle bin (Del)"),
                     any,
                     Act::Delete { for_good: false },
+                ),
+                (
+                    BandButton::new(icon::ARROW_COUNTER_CLOCKWISE, t("Rückgängig", "Undo")),
+                    t(
+                        "Zuletzt in den Papierkorb Verschobenes zurückholen (Strg+Z)",
+                        "Bring back what went to the recycle bin last (Ctrl+Z)",
+                    ),
+                    self.can_undo(),
+                    Act::Undo,
                 ),
                 (
                     BandButton::new(icon::ERASER, t("Löschen", "Delete")).color(p.danger),
@@ -444,6 +463,11 @@ impl App {
                 {
                     self.acts.push(Act::StopDelete);
                 }
+                return;
+            }
+            if self.brings_back() {
+                ui.spinner();
+                ui.label(t("Wird aus dem Papierkorb zurückgeholt …", "Being brought back from the recycle bin …"));
                 return;
             }
             if let Some(s) = &self.scan {
@@ -602,16 +626,23 @@ impl App {
         });
         least.response.accessible_name(t("Größe der Dateien", "Size of the files"));
         if let Some(g) = tree.groups.as_ref().filter(|g| !g.is_empty()) {
-            let button =
-                rust_bausteine::look::button(ui, t("Alle bis auf die neueste markieren", "Mark all but the newest"));
-            if button.on_hover_text(t("Danach mit „Papierkorb“ aufräumen", "Then clean up with “Recycle”")).clicked()
-            {
-                self.acts.push(Act::MarkSpare);
+            let (acts, spare) = (&mut self.acts, &mut self.spare);
+            let name = t("Markieren", "Mark");
+            let menu = menu_button(ui, format!("{name} {}", icon::CARET_DOWN), |ui| {
+                // too much work for each picture when there are many
+                mark_menu(ui, acts, tree, spare.get_or_insert_with(|| tree.spare_folders()));
+            });
+            if menu.inner.is_none() {
+                self.spare = None;
             }
+            menu.response.accessible_name(name);
             let spare = g.iter().map(|g| g.spare()).sum();
             let text = format!("{} {}", bytes(spare), t("lassen sich sparen", "can be saved"));
-            // beside the button or cut, but not in a line of its own
-            cut(ui, ui.available_size_before_wrap().x, |ui| ui.label(RichText::new(text).color(p.weak)));
+            // beside the button or cut, but not in a line of its own, and not when only its beginning would be left
+            let room = ui.available_size_before_wrap().x;
+            if room > 60.0 {
+                cut(ui, room, |ui| ui.label(RichText::new(&text).color(p.weak))).on_hover_text(text);
+            }
         }
     }
 
@@ -1042,6 +1073,31 @@ fn item(ui: &mut Ui, acts: &mut Vec<Act>, on: bool, name: &str, key: &str, act: 
 /// A folder with contents of its own. What a junction leads to is counted where it lies.
 fn can_go_in(tree: &Tree, id: u32) -> bool {
     tree.node(id).is_dir() && !tree.node(id).is(JUNCTION)
+}
+
+/// Which duplicates to mark, to clean up with "Recycle" then.
+fn mark_menu(ui: &mut Ui, acts: &mut Vec<Act>, tree: &Tree, folders: &[Spare]) {
+    let newest = t("Alle bis auf die neueste", "All but the newest");
+    item(ui, acts, true, newest, "", || Act::Mark(Mark::ButNewest));
+    let oldest = t("Alle bis auf die älteste", "All but the oldest");
+    item(ui, acts, true, oldest, "", || Act::Mark(Mark::ButOldest));
+    if folders.is_empty() {
+        return;
+    }
+    ui.separator();
+    let head =
+        t("In einem Ordner, wenn es anderswo eine Kopie gibt:", "In one folder, where there is a copy elsewhere:");
+    ui.label(RichText::new(head).color(pal(ui).weak));
+    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+        for s in folders.iter().take(50) {
+            let path = tree.path_of(s.folder);
+            let below = path.strip_prefix(&tree.path).unwrap_or(&path).display().to_string();
+            let name = crate::dialogs::end_of(&below, |end| end.chars().count() <= 45);
+            item(ui, acts, true, &name, &format!("{} · {}", files(s.files), bytes(s.size)), || {
+                Act::Mark(Mark::In(s.folder))
+            });
+        }
+    });
 }
 
 /// What can be done with the chosen entries; `dir` is the folder that was clicked.
@@ -1577,14 +1633,13 @@ pub mod tests {
     /// In a narrow window the last tools are in a menu, and each is locked as it would be beside the others.
     #[test]
     fn every_tool_can_be_reached() {
-        let words = [
-            ["Laufwerke", "Neu einlesen", "Papierkorb", "Löschen", "Öffnen", "Pfad", "Eigenschaften"],
-            ["Drives", "Read again", "Recycle", "Delete", "Open", "Path", "Properties"],
-        ];
+        let words =
+            [["Laufwerke", "Neu einlesen", "Papierkorb", "Löschen"], ["Drives", "Read again", "Recycle", "Delete"]];
+        let middle = [["Öffnen", "Pfad", "Eigenschaften"], ["Open", "Path", "Properties"]];
         let last = [["Vergrößern", "Verkleinern", "Suchen"], ["Zoom in", "Zoom out", "Search"]];
         let margins = 2.0 * step::S;
         // 576 is the smallest window at a zoom of 125 %
-        let widths = [576.0, 720.0, TOOLS + margins];
+        let widths = [576.0, 720.0, SOME_TOOLS + margins, TOOLS + margins];
         for (english, width) in [false, true].into_iter().flat_map(|e| widths.map(|w| (e, w))) {
             crate::text::ENGLISH.set(english);
             let ctx = egui::Context::default();
@@ -1609,7 +1664,15 @@ pub mod tests {
             for name in words[english as usize] {
                 assert_eq!(state(&all, name), Some(true), "{name}: {all:?}");
             }
-            assert_eq!(state(&all, more).is_some(), width <= 720.0, "{all:?}");
+            // nothing is in the recycle bin yet
+            assert_eq!(state(&all, t("Rückgängig", "Undo")), Some(false), "{all:?}");
+            assert_eq!(state(&all, more).is_some(), width < TOOLS, "{all:?}");
+            assert_eq!(state(&all, middle[english as usize][0]).is_some(), width >= SOME_TOOLS, "{all:?}");
+            // all in one row
+            let (first, end) =
+                (&all.iter().find(|b| b.0 == words[english as usize][0]).unwrap().2, last[english as usize][2]);
+            let end = all.iter().find(|b| b.0 == more || b.0 == end).unwrap();
+            assert!(end.2.y0 < first.y1, "{width}: {all:?}");
             if let Some(b) = all.iter().find(|b| b.0 == more) {
                 let pos = pos2((b.2.x0 + b.2.x1) as f32 / 2.0, (b.2.y0 + b.2.y1) as f32 / 2.0);
                 let click = |pressed| egui::Event::PointerButton {
@@ -1621,10 +1684,39 @@ pub mod tests {
                 buttons(vec![egui::Event::PointerMoved(pos), click(true)]);
                 all = buttons(vec![click(false)]);
             }
+            for name in middle[english as usize] {
+                assert_eq!(state(&all, name), Some(true), "{name}: {all:?}");
+            }
             let last = last[english as usize].map(|name| state(&all, name));
             assert_eq!(last, [Some(true), Some(false), Some(true)], "{width}: {all:?}");
         }
         crate::text::ENGLISH.set(false);
+    }
+
+    #[test]
+    fn duplicates_are_marked_by_folder() {
+        let ctx = egui::Context::default();
+        let mut app = small(&ctx, "Wurzel");
+        app.tab = Tab::Dups;
+        let size = vec2(720.0, 460.0);
+        let mut click = |on: &str| {
+            texts(&mut app, &ctx, size);
+            let all = texts(&mut app, &ctx, size);
+            let found = all.iter().find(|t| t.0.starts_with(on)).unwrap_or_else(|| panic!("{on}: {all:?}"));
+            let pos = found.1 - vec2(4.0, 4.0);
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                let click = egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+                run(&mut app, &ctx, size, vec![egui::Event::PointerMoved(pos), click]);
+            }
+            texts(&mut app, &ctx, size);
+            (app.sel.iter().copied().collect::<Vec<_>>(), app.spare.is_some())
+        };
+        assert_eq!(click("Markieren"), (vec![], true));
+        // the row of the menu, not the folder of the same name in the list
+        assert_eq!(click("1 Datei · 40,0 GB"), (vec![2], false));
+        click("Markieren");
+        assert_eq!(click("Alle bis auf die älteste"), (vec![3], false));
     }
 
     /// Tab stops once in the list, there the keys work as without it, and one can see where one is.
