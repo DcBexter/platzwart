@@ -324,7 +324,7 @@ impl Tui {
 
     fn find_dups(&mut self) {
         let Some(tree) = &self.tree else { return };
-        self.search = Some(dups::start(tree.clone(), self.dup_least, || {}));
+        self.search = Some(dups::start(tree.clone(), tree.root, self.dup_least, || {}));
     }
 
     fn stop_search(&mut self) {

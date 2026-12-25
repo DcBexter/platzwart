@@ -2,8 +2,8 @@
 
 use crate::app::{Act, App, MOST_ROWS, NAME, Sort, Tab};
 use crate::look::{
-    BandButton, Pal, bold, bytes, context_menu, count, date, decimal, files, icon, icons, menu_bar, menu_button,
-    menu_check, menu_radio, pal, percent, share_color, step, t, title,
+    BandButton, Pal, bold, bytes, context_menu, count, date, decimal, files, german, icon, icons, menu_bar,
+    menu_button, menu_check, menu_radio, pal, percent, share_color, step, t, title,
 };
 use crate::scan::{Drive, Way};
 use crate::settings::Settings;
@@ -91,6 +91,9 @@ impl App {
                         self.tab = tab;
                     }
                 }
+                ui.add_space(step::M);
+                let text = RichText::new(self.tab_hint(&tree)).small().color(pal(ui).weak);
+                cut(ui, f32::INFINITY, |ui| ui.label(text));
             });
             match self.tab {
                 Tab::Folders => self.folder_list(ui, &tree),
@@ -98,6 +101,30 @@ impl App {
                 Tab::Dups => self.dup_list(ui, &tree),
             }
         });
+    }
+
+    /// Which folders the list in front is about.
+    fn tab_hint(&self, tree: &Tree) -> String {
+        let within = self.dups_in != tree.root;
+        match self.tab {
+            Tab::Folders if within => {
+                let name = quoted(tree, self.dups_in);
+                format!("{} {name}", t("„Duplikate“ sucht jetzt nur in", "“Duplicates” now looks only in"))
+            }
+            Tab::Folders => t(
+                "Ordner anklicken, um nur darin nach Duplikaten zu suchen",
+                "Click a folder to look for duplicates only in there",
+            )
+            .into(),
+            Tab::Files => t("Zeigt Dateien aus allen Ordnern", "Shows files from all folders").into(),
+            Tab::Dups if within => {
+                t("Anderer Ordner? Unter „Ordner“ anklicken", "Another folder? Click it under “Folders”").into()
+            }
+            Tab::Dups => {
+                t("Nur ein Ordner? Erst unter „Ordner“ anklicken", "Just one folder? Click it under “Folders” first")
+                    .into()
+            }
+        }
     }
 
     fn menu(&mut self, ui: &mut Ui) {
@@ -526,7 +553,7 @@ impl App {
                 } else {
                     acts.extend(row_act(ui, r, id, cur));
                 }
-                row_menu(r, acts, sel, id, can_go_in(tree, id));
+                row_menu(r, acts, sel, id, tree.can_go_in(id));
             },
         );
         self.rows = rows;
@@ -585,14 +612,37 @@ impl App {
         if let Some(d) = &self.dups {
             let (read, total) = (d.p.read.load(Relaxed), d.p.total.load(Relaxed));
             ui.add(egui::ProgressBar::new(read as f32 / total.max(1) as f32).desired_width(220.0).fill(p.accent));
-            ui.label(format!("{} {} {}", bytes(read), t("von", "of"), bytes(total)));
+            ui.label(format!("{}: {} {} {}", place(tree, d.within), bytes(read), t("von", "of"), bytes(total)));
             if rust_bausteine::look::button(ui, t("Abbrechen", "Cancel")).clicked() {
                 self.acts.push(Act::StopDups);
             }
             return;
         }
-        if rust_bausteine::look::main_button(ui, t("Duplikate suchen", "Find duplicates")).clicked() {
-            self.acts.push(Act::FindDups);
+        // with one button more there would be a third row, and in a small window none of the list
+        let narrow = self.dups_in != tree.root && ui.available_width() < 480.0;
+        let everywhere = if narrow { t("Alles", "All") } else { t("Alles durchsuchen", "Search everything") };
+        let whole = format!("{} {}", t("Vergleicht alle Dateien in", "Compares all files in"), tree.path);
+        if self.dups_in == tree.root {
+            if rust_bausteine::look::main_button(ui, everywhere).on_hover_text(whole).clicked() {
+                self.acts.push(Act::FindDups(tree.root));
+            }
+        } else {
+            let name = quoted(tree, self.dups_in);
+            let text = if german() { format!("Nur {name} durchsuchen") } else { format!("Search only {name}") };
+            let tip = format!(
+                "{}\n{}",
+                tree.path_of(self.dups_in).display(),
+                t(
+                    "Vergleicht nur Dateien in diesem Ordner und seinen Unterordnern.",
+                    "Compares only files in this folder and the folders in it.",
+                )
+            );
+            if rust_bausteine::look::main_button(ui, &text).on_hover_text(tip).clicked() {
+                self.acts.push(Act::FindDups(self.dups_in));
+            }
+            if rust_bausteine::look::button(ui, everywhere).on_hover_text(whole).clicked() {
+                self.acts.push(Act::FindDups(tree.root));
+            }
         }
         let name = |b: u64| format!("{} {}", t("ab", "from"), if b <= 1 { "1 B".into() } else { bytes(b) });
         let least = egui::ComboBox::from_id_salt("least").selected_text(name(self.set.dup_least)).show_ui(ui, |ui| {
@@ -602,16 +652,23 @@ impl App {
         });
         least.response.accessible_name(t("Größe der Dateien", "Size of the files"));
         if let Some(g) = tree.groups.as_ref().filter(|g| !g.is_empty()) {
-            let button =
-                rust_bausteine::look::button(ui, t("Alle bis auf die neueste markieren", "Mark all but the newest"));
+            let mark = if narrow {
+                t("Alte markieren", "Mark older")
+            } else {
+                t("Alle bis auf die neueste markieren", "Mark all but the newest")
+            };
+            let button = rust_bausteine::look::button(ui, mark);
             if button.on_hover_text(t("Danach mit „Papierkorb“ aufräumen", "Then clean up with “Recycle”")).clicked()
             {
                 self.acts.push(Act::MarkSpare);
             }
             let spare = g.iter().map(|g| g.spare()).sum();
-            let text = format!("{} {}", bytes(spare), t("lassen sich sparen", "can be saved"));
-            // beside the button or cut, but not in a line of its own
-            cut(ui, ui.available_size_before_wrap().x, |ui| ui.label(RichText::new(text).color(p.weak)));
+            let text = format!("{}: {} {}", place(tree, self.dups_of), bytes(spare), t("zu viel", "to spare"));
+            // beside the button or cut, but not in a line of its own, and not where only the … would fit
+            let room = ui.available_size_before_wrap().x;
+            if room > 40.0 {
+                cut(ui, room, |ui| ui.label(RichText::new(text).color(p.weak)));
+            }
         }
     }
 
@@ -620,18 +677,24 @@ impl App {
         ui.horizontal_wrapped(|ui| self.dup_bar(ui, tree));
         let Some(groups) = &tree.groups else {
             ui.add_space(step::L);
-            ui.label(
-                RichText::new(t(
+            for text in [
+                t(
                     "Findet Dateien mit gleichem Inhalt, auch wenn sie verschieden heißen.",
                     "Finds files with the same content, even under different names.",
-                ))
-                .color(p.weak),
-            );
+                ),
+                t(
+                    "Durchsucht wird, was auf dem Knopf steht: alles oder nur der Ordner, der unter „Ordner“ angeklickt ist.",
+                    "The button says what is searched: everything, or only the folder that is clicked under “Folders”.",
+                ),
+            ] {
+                ui.label(RichText::new(text).color(p.weak));
+            }
             return;
         };
         if groups.is_empty() {
             ui.add_space(step::L);
-            ui.label(t("Keine Duplikate gefunden.", "No duplicates found."));
+            let none = t("keine Duplikate gefunden.", "no duplicates found.");
+            ui.label(format!("{}: {none}", place(tree, self.dups_of)));
             return;
         }
         // a line for each group, then its files
@@ -827,7 +890,7 @@ impl App {
             }
         }
         // also while the mouse is over the menu itself and so over no tile, otherwise it would close at once
-        let dir = Some(self.cur).filter(|&id| id != NONE && can_go_in(tree, id));
+        let dir = Some(self.cur).filter(|&id| id != NONE && tree.can_go_in(id));
         context_menu(&r, |ui| entry_menu(ui, &mut self.acts, self.cur != NONE, dir));
     }
 
@@ -1039,9 +1102,16 @@ fn item(ui: &mut Ui, acts: &mut Vec<Act>, on: bool, name: &str, key: &str, act: 
     }
 }
 
-/// A folder with contents of its own. What a junction leads to is counted where it lies.
-fn can_go_in(tree: &Tree, id: u32) -> bool {
-    tree.node(id).is_dir() && !tree.node(id).is(JUNCTION)
+/// A folder within a text, short enough for a button.
+fn quoted(tree: &Tree, id: u32) -> String {
+    let name = tree.name(id);
+    let short = if name.chars().count() > 20 { name.chars().take(19).chain(['…']).collect() } else { name };
+    format!("{}{short}{}", t("„", "“"), t("“", "”"))
+}
+
+/// Where duplicates are looked for.
+fn place(tree: &Tree, id: u32) -> String {
+    if id == tree.root { t("Überall", "Everywhere").into() } else { format!("In {}", quoted(tree, id)) }
 }
 
 /// What can be done with the chosen entries; `dir` is the folder that was clicked.
@@ -1060,6 +1130,8 @@ fn entry_menu(ui: &mut Ui, acts: &mut Vec<Act>, on: bool, dir: Option<u32>) {
     if let Some(id) = dir {
         ui.separator();
         item(ui, acts, on, t("Auf der Karte vergrößern", "Zoom in on the map"), "", || Act::Zoom(id));
+        let find = t("Duplikate in diesem Ordner suchen", "Find duplicates in this folder");
+        item(ui, acts, on, find, "", || Act::FindDups(id));
         item(ui, acts, on, t("Diesen Ordner neu einlesen", "Read this folder again"), "", || Act::RescanFolder(id));
     }
 }
@@ -1535,8 +1607,9 @@ pub mod tests {
             (app.space, app.admin) = (Some((931 << 30, 100 << 30)), false);
             app.note = t("Pfad kopiert.", "Path copied.").into();
             let drive = app.tree.as_ref().unwrap().path.clone();
-            for tab in [Tab::Folders, Tab::Files, Tab::Dups] {
-                app.tab = tab;
+            for (tab, within) in [(Tab::Folders, 0), (Tab::Folders, 1), (Tab::Files, 0), (Tab::Dups, 0), (Tab::Dups, 1)]
+            {
+                (app.tab, app.dups_in) = (tab, within);
                 app.files.only = Some(0);
                 for _ in 0..3 {
                     run(&mut app, &ctx, size, Vec::new());
@@ -1735,7 +1808,7 @@ pub mod tests {
             assert!(on_row() && app.cur == start, "{what}");
             app.sel.extend([0, 1, 5]);
             let (tx, rx) = std::sync::mpsc::channel();
-            app.dups = Some(crate::dups::Job { p: Default::default(), rx });
+            app.dups = Some(crate::dups::Job { within: 0, p: Default::default(), rx });
             tx.send(groups(found)).unwrap();
             hit(&mut app, Key::F24);
             assert!(app.dups.is_none() && on_row() && app.cur == cur, "{what}: {} {}", on_row(), app.cur);
@@ -1840,6 +1913,49 @@ pub mod tests {
         }
     }
 
+    /// The folder that is chosen among the folders is the one that is searched, and one can read that before and after.
+    #[test]
+    fn duplicates_are_looked_for_in_the_chosen_folder() {
+        let ctx = egui::Context::default();
+        let mut app = small(&ctx, "gibt es nicht");
+        let shows = |app: &mut App, tab, wanted: &str| {
+            app.tab = tab;
+            run(app, &ctx, vec2(1280.0, 820.0), Vec::new());
+            let all = texts(app, &ctx, vec2(1280.0, 820.0));
+            assert!(all.iter().any(|t| t.0.contains(wanted)), "{wanted}: {all:?}");
+        };
+        let pick = |app: &mut App, tab, id, m| {
+            app.tab = tab;
+            app.acts.push(Act::Pick(id, m));
+            app.act(&ctx);
+            app.dups_in
+        };
+        let none = egui::Modifiers::NONE;
+        shows(&mut app, Tab::Dups, "Alles durchsuchen");
+        assert_eq!(pick(&mut app, Tab::Folders, 1, none), 1);
+        shows(&mut app, Tab::Folders, "sucht jetzt nur in „Ordner“");
+        // neither a file of another list nor a look at it changes the folder
+        assert_eq!(pick(&mut app, Tab::Dups, 3, none), 1);
+        shows(&mut app, Tab::Dups, "Nur „Ordner“ durchsuchen");
+        shows(&mut app, Tab::Dups, "Überall: 40,0 GB");
+        // a file, a junction and several entries are no folder to search
+        for id in [3, 5] {
+            assert_eq!(pick(&mut app, Tab::Folders, id, none), 0);
+        }
+        pick(&mut app, Tab::Folders, 1, none);
+        assert_eq!(pick(&mut app, Tab::Folders, 4, egui::Modifiers::COMMAND), 0);
+        // from the menu of a folder
+        app.tab = Tab::Folders;
+        app.acts.push(Act::FindDups(1));
+        app.act(&ctx);
+        assert!(app.tab == Tab::Dups && app.dups_in == 1 && app.dups.as_ref().is_some_and(|d| d.within == 1));
+        while app.dups.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.collect(&ctx);
+        }
+        shows(&mut app, Tab::Dups, "In „Ordner“: keine Duplikate gefunden.");
+    }
+
     /// A screen reader says what the columns, the lock and the sign for the order show.
     #[test]
     fn everything_has_a_name() {
@@ -1889,7 +2005,7 @@ pub mod tests {
             let id = *tree.kids(0).iter().find(|&&k| tree.name(k) == name).unwrap();
             app.acts.push(Act::RescanFolder(id));
             run(&mut app, &ctx, vec2(1280.0, 820.0), Vec::new());
-            assert_eq!((app.scan.is_some(), can_go_in(&tree, id)), (reads, reads), "{name}");
+            assert_eq!((app.scan.is_some(), tree.can_go_in(id)), (reads, reads), "{name}");
         }
     }
 

@@ -57,7 +57,8 @@ pub enum Act {
     FilesOf(Option<u32>),
     Search,
     Export,
-    FindDups,
+    /// in this folder
+    FindDups(u32),
     StopDups,
     StopDelete,
     MarkSpare,
@@ -160,6 +161,10 @@ pub struct App {
     pub colors: Vec<Color32>,
     pub types: Vec<u32>,
     pub dups: Option<dups::Job>,
+    /// the folder to look for duplicates in: the one chosen last among the folders
+    pub dups_in: u32,
+    /// the folder in which those that are shown were found
+    pub dups_of: u32,
     pub job: Option<clean::Job>,
     pub dialog: Option<Dialog>,
     /// the dialog has taken the keyboard from a row of the list, and gives it back
@@ -246,6 +251,8 @@ impl App {
             colors: Vec::new(),
             types: Vec::new(),
             dups: None,
+            dups_in: 0,
+            dups_of: 0,
             job: None,
             dialog: None,
             from_row: false,
@@ -428,6 +435,7 @@ impl App {
                 self.forget();
                 self.open.insert(new.root);
                 (self.cur, self.anchor, self.tiles.root) = (new.root, new.root, new.root);
+                (self.dups_in, self.dups_of) = (new.root, new.root);
                 self.sel.insert(new.root);
                 (self.way, self.took) = (way, took);
                 self.tree = Some(Arc::new(new));
@@ -453,6 +461,9 @@ impl App {
         }
         if tree.node(self.tiles.root).is(GONE) {
             self.tiles.root = tree.root;
+        }
+        if tree.node(self.dups_in).is(GONE) {
+            self.dups_in = tree.root;
         }
         let mut order: Vec<u32> = (0..tree.exts.len() as u32).filter(|&e| tree.exts[e as usize].files > 0).collect();
         order.sort_by_key(|&e| std::cmp::Reverse((tree.exts[e as usize].alloc, tree.exts[e as usize].files)));
@@ -549,7 +560,7 @@ impl App {
                 }
                 self.sel.extend(&rows[a.min(b)..=a.max(b)]);
                 self.cur = id;
-                return;
+                return self.aim();
             }
         }
         if m.command {
@@ -561,6 +572,16 @@ impl App {
             self.sel.insert(id);
         }
         (self.cur, self.anchor) = (id, id);
+        self.aim();
+    }
+
+    /// Duplicates are looked for in the folder that is chosen among the folders, otherwise everywhere. What is chosen in
+    /// the other lists changes nothing about that.
+    fn aim(&mut self) {
+        if let Some(tree) = self.tree.as_ref().filter(|_| self.tab == Tab::Folders) {
+            let one = self.sel.first().filter(|&&i| self.sel.len() == 1 && tree.can_go_in(i));
+            self.dups_in = one.copied().unwrap_or(tree.root);
+        }
     }
 
     fn reveal(&mut self, id: u32) {
@@ -742,8 +763,8 @@ impl App {
         {
             self.deleted(ctx, done, j.for_good);
         }
-        if let Some(g) = self.dups.as_ref().and_then(|d| d.rx.try_recv().ok()) {
-            self.dups = None;
+        if let Some((g, within)) = self.dups.as_ref().and_then(|d| Some((d.rx.try_recv().ok()?, d.within))) {
+            (self.dups, self.dups_of) = (None, within);
             let before = self.shown();
             if let Some(tree) = &mut self.tree {
                 Arc::make_mut(tree).found(g);
@@ -937,7 +958,10 @@ impl App {
             }
             Act::Search => (self.tab, self.files.focus) = (Tab::Files, true),
             Act::Export => self.export_csv(ctx),
-            Act::FindDups => self.find_dups(ctx),
+            Act::FindDups(id) => {
+                (self.tab, self.dups_in) = (Tab::Dups, id);
+                self.find_dups(ctx);
+            }
             Act::StopDups => self.stop_dups(),
             Act::StopDelete => {
                 if let Some(j) = &self.job {
@@ -995,9 +1019,10 @@ impl App {
     }
 
     fn find_dups(&mut self, ctx: &egui::Context) {
+        self.stop_dups();
         let Some(tree) = &self.tree else { return };
         let ctx = ctx.clone();
-        self.dups = Some(dups::start(tree.clone(), self.set.dup_least, move || ctx.request_repaint()));
+        self.dups = Some(dups::start(tree.clone(), self.dups_in, self.set.dup_least, move || ctx.request_repaint()));
         self.save();
     }
 
@@ -1176,7 +1201,7 @@ mod tests {
 
     fn search(app: &mut App, ctx: &egui::Context, least: u64) {
         app.set.dup_least = least;
-        app.one(ctx, Act::FindDups);
+        app.one(ctx, Act::FindDups(0));
     }
 
     fn read(app: &mut App, ctx: &egui::Context, folder: &str) {
@@ -1405,7 +1430,7 @@ mod tests {
         app.files.query = "bleibt".into();
         until(&mut app, &|a| a.files.found == 1);
         app.tab = Tab::Dups;
-        app.acts.push(Act::FindDups);
+        app.acts.push(Act::FindDups(0));
         until(&mut app, &|a| a.tree.as_ref().unwrap().groups.as_ref().is_some_and(|g| g.len() == 1));
         app.acts.push(Act::MarkSpare);
         frame(&mut app, vec![]);
