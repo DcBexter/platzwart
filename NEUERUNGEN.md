@@ -1,3 +1,11 @@
+## Neu in 0.17.0
+
+- **Neues Programm-Icon:** Neben dem P mit der Kappe liegt jetzt die Kachelkarte statt des Besens.
+
+## New in 0.17.0
+
+- **New program icon:** Next to the P with the cap there is now the tile map instead of the broom.
+
 ## Neu in 0.16.0
 
 - **Mehr Linux-Systeme:** Platzwart läuft jetzt auch auf Red Hat Enterprise Linux, AlmaLinux und Rocky Linux ab Version 9.
