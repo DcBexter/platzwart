@@ -561,9 +561,10 @@ pub fn gather(total: usize, parts: &mut [(Vec<Block>, Part)]) -> Result<Part, St
     }
     let mut names = Vec::with_capacity(len);
     let mut starts = Vec::new();
-    for (_, p) in parts.iter() {
+    for (_, p) in parts.iter_mut() {
         starts.push(names.len());
-        names.extend_from_slice(&p.names);
+        // given back at once: here the most memory is in use
+        names.extend_from_slice(&std::mem::take(&mut p.names));
     }
     let mut nodes = vec![Node { parent: NONE, ext: NONE, ..Default::default() }; total];
     let out = Shared(nodes.as_mut_ptr());
