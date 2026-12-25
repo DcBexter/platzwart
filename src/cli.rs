@@ -43,13 +43,17 @@ enum Asked {
     Version,
 }
 
+fn unknown(argument: &str) -> String {
+    format!("{} {}", t("Unbekannt:", "Unknown:"), harmless(argument))
+}
+
 /// `only_list`: there is no terminal to show the view in.
 fn parse(args: impl IntoIterator<Item = String>, only_list: bool) -> Result<Asked, String> {
     let mut out = Args { path: None, list: only_list, show: Show::Folders, most: 20 };
     let mut args = args.into_iter().peekable();
     if args.next_if(|a| a == "update").is_some() {
         // a folder of this name is `./update`
-        return args.next().map_or(Ok(Asked::Update), |a| Err(format!("{} {a}", t("Unbekannt:", "Unknown:"))));
+        return args.next().map_or(Ok(Asked::Update), |a| Err(unknown(&a)));
     }
     while let Some(a) = args.next() {
         match &*a {
@@ -64,7 +68,7 @@ fn parse(args: impl IntoIterator<Item = String>, only_list: bool) -> Result<Aske
                 let n = args.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0);
                 out.most = n.ok_or(t("Nach -n fehlt eine Zahl.", "-n needs a number."))?;
             }
-            _ if a.starts_with('-') => return Err(format!("{} {a}", t("Unbekannt:", "Unknown:"))),
+            _ if a.starts_with('-') => return Err(unknown(&a)),
             _ if out.path.is_some() => {
                 return Err(t("Nur ein Laufwerk oder Ordner auf einmal.", "Only one drive or folder at a time.").into());
             }
@@ -547,6 +551,9 @@ mod tests {
         let piped = |s: &str| parse(s.split_whitespace().map(str::to_string), true);
         assert_eq!((piped(""), piped("-d x")), (ask("-l"), ask("-ld x")));
         assert!(piped("-d").is_err() && piped("-f -n 3").is_err());
+        for wrong in ["-\x1b[2J", "update \x1b[2J"] {
+            assert!(ask(wrong).is_err_and(|e| e.contains("\u{FFFD}[2J") && !e.contains('\x1b')), "{wrong:?}");
+        }
         for wrong in ["update x", "-n", "-n 0", "-n x", "--weg", "a b", "-lf", "-ld", "-d -l"] {
             assert!(ask(wrong).is_err(), "{wrong}");
         }
