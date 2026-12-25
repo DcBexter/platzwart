@@ -502,7 +502,14 @@ impl App {
                         "Not readable: all or some of what is in there is missing from the sum.",
                     ));
                 }
-                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), tree.name(id)));
+                r.widget_info(|| {
+                    let part = format!("{} %", decimal(share(tree, id) * 100.0, 1));
+                    let text = format!("{}, {part}", spoken(tree, id));
+                    egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), text)
+                });
+                if kids {
+                    ui.ctx().accesskit_node_builder(r.id, |n| n.set_expanded(open.contains(&id)));
+                }
                 paint_row(ui, r, sel.contains(&id), id == cur);
                 let x = cells[0].left() + 4.0 + deep as f32 * 16.0;
                 let weak = weak(ui, sel.contains(&id));
@@ -595,11 +602,12 @@ impl App {
             self.acts.push(Act::FindDups);
         }
         let name = |b: u64| format!("{} {}", t("ab", "from"), if b <= 1 { "1 B".into() } else { bytes(b) });
-        egui::ComboBox::from_id_salt("least").selected_text(name(self.set.dup_least)).show_ui(ui, |ui| {
+        let least = egui::ComboBox::from_id_salt("least").selected_text(name(self.set.dup_least)).show_ui(ui, |ui| {
             for b in [1, 100 << 10, 1 << 20, 10 << 20, 100 << 20] {
                 ui.selectable_value(&mut self.set.dup_least, b, name(b));
             }
         });
+        least.response.accessible_name(t("Größe der Dateien", "Size of the files"));
         if let Some(g) = self.groups.as_ref().filter(|g| !g.is_empty()) {
             let button =
                 rust_bausteine::look::button(ui, t("Alle bis auf die neueste markieren", "Mark all but the newest"));
@@ -664,6 +672,7 @@ impl App {
                         bytes(g.spare()),
                         t("zu viel", "to spare")
                     );
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, &text));
                     ui.painter().text(
                         r.rect.left_center() + vec2(8.0, 0.0),
                         Align2::LEFT_CENTER,
@@ -696,7 +705,11 @@ impl App {
         table(ui, "types", &cols, widths, None, types.len(), None, None, |ui, i, cells, r| {
             let id = types[i];
             let e = &tree.exts[id as usize];
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, only == Some(id), ext_name(tree, id)));
+            r.widget_info(|| {
+                let part = decimal(e.alloc as f64 / all * 100.0, 1);
+                let text = format!("{}, {}, {part} %, {}", ext_name(tree, id), bytes(e.alloc), files(e.files as u64));
+                egui::WidgetInfo::selected(egui::Role::Row, true, only == Some(id), text)
+            });
             paint_row(ui, r, only == Some(id), false);
             let c = cells[0];
             swatch(ui, pos2(c.left() + 13.0, c.center().y), colors[id as usize]);
@@ -761,6 +774,10 @@ impl App {
         ui.horizontal(|ui| self.way(ui, tree));
         // only for the mouse, everything on it is in the list too
         let (area, r) = ui.allocate_exact_size(ui.available_size().max(vec2(1.0, 1.0)), Sense::CLICK);
+        r.widget_info(|| {
+            let text = format!("{}: {}", t("Kachelkarte", "Tile map"), tree.name(self.tiles.root));
+            egui::WidgetInfo::labeled(egui::Role::Image, true, text)
+        });
         let scale = ui.ctx().pixels_per_point();
         let (w, h) = ((area.width() * scale).round() as usize, (area.height() * scale).round() as usize);
         self.make_map(ui.ctx(), w, h, scale, ui.visuals().dark_mode);
@@ -940,7 +957,8 @@ fn usage_bar(ui: &mut Ui, size: egui::Vec2, part: f32) {
 fn drive_card(ui: &mut Ui, d: &Drive) -> bool {
     let p = pal(ui);
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 64.0), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, drive_name(d)));
+    let room = format!("{} {} {}", bytes(d.free), t("frei von", "free of"), bytes(d.total));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {room}", drive_name(d))));
     let edge = if r.hovered() || r.has_focus() { p.accent } else { p.line };
     ui.painter().rect(
         rect,
@@ -965,10 +983,7 @@ fn drive_card(ui: &mut Ui, d: &Drive) -> bool {
         ui.label(title(drive_name(d), 15.0));
         ui.label(RichText::new(&d.system).small().color(p.weak));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!("{} {} {}", bytes(d.free), t("frei von", "free of"), bytes(d.total)))
-                    .color(p.weak),
-            );
+            ui.label(RichText::new(room).color(p.weak));
         });
     });
     let wide = inner.available_width();
@@ -1190,13 +1205,32 @@ fn paint_caret(ui: &Ui, cell: Rect, x: f32, open: bool, weak: Color32) {
     ui.painter().with_clip_rect(cell).text(at, Align2::CENTER_CENTER, sign, icons(9.0), weak);
 }
 
+/// How much of its folder an entry takes up, at most 1.
+fn share(tree: &Tree, id: u32) -> f64 {
+    let n = tree.node(id);
+    let whole = if n.parent == NONE { n.alloc } else { tree.node(n.parent).alloc };
+    if whole == 0 { 0.0 } else { n.alloc as f64 / whole as f64 }
+}
+
+/// A row for those who hear it: what the columns and the signs beside the name say.
+fn spoken(tree: &Tree, id: u32) -> String {
+    let n = tree.node(id);
+    let mark = if n.is(DENIED) {
+        t(", nicht lesbar", ", not readable")
+    } else if n.is(LINK) || n.is(JUNCTION) {
+        t(", Verknüpfung", ", link")
+    } else {
+        ""
+    };
+    format!("{}{mark}, {}", tree.name(id), bytes(n.alloc))
+}
+
 /// What stands in a row of the tree behind its arrow, which ends at `x`.
 fn folder_row(ui: &Ui, tree: &Tree, id: u32, cells: &[Rect], x: f32, weak: Color32, colors: &[Color32]) {
     let n = tree.node(id);
     name_cell(ui, cells[0], pos2(x + 2.0, cells[0].center().y), tree, id, colors, weak);
     if let Some(&c) = cells.get(1) {
-        let whole = if n.parent == NONE { n.alloc } else { tree.node(n.parent).alloc };
-        share_cell(ui, c, if whole == 0 { 0.0 } else { n.alloc as f64 / whole as f64 }, pal(ui));
+        share_cell(ui, c, share(tree, id), pal(ui));
     }
     let of_dir = |v: u32| if n.is_dir() { count(v as u64) } else { String::new() };
     for (c, s) in
@@ -1219,11 +1253,15 @@ fn file_row(
     acts: &mut Vec<Act>,
 ) {
     let (n, weak) = (tree.node(id), weak(ui, sel.contains(&id)));
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), tree.name(id)));
+    let folder = || tree.path_of(n.parent).display().to_string();
+    r.widget_info(|| {
+        let text = format!("{}, {}", spoken(tree, id), folder());
+        egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), text)
+    });
     paint_row(ui, r, sel.contains(&id), id == cur);
     name_cell(ui, cells[0], pos2(cells[0].left() + 6.0, r.rect.center().y), tree, id, colors, weak);
     if let Some(&c) = cells.get(1) {
-        text(ui, c, c.left() + 6.0, &tree.path_of(n.parent).display().to_string(), weak);
+        text(ui, c, c.left() + 6.0, &folder(), weak);
     }
     for (c, s) in cells.iter().skip(2).zip([bytes(n.size), bytes(n.alloc), date(n.mtime)]) {
         right(ui, *c, s, weak);
@@ -1254,7 +1292,12 @@ fn head_cell(ui: &Ui, id: &str, i: usize, c: Rect, col: &Col, sort: Option<Sort>
         if sort.is_some() { Sense::click() } else { Sense::hover() },
     );
     if sort.is_some() {
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, col.0));
+        let order = match sort.filter(|s| s.by == i) {
+            Some(Sort { up: true, .. }) => t(", aufsteigend sortiert", ", sorted ascending"),
+            Some(_) => t(", absteigend sortiert", ", sorted descending"),
+            None => "",
+        };
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}{order}", col.0)));
         if r.hovered() {
             ui.painter().rect_filled(c, 4.0, p.hover);
         }
@@ -1564,6 +1607,46 @@ pub mod tests {
         let open = app.open.clone();
         run(&mut app, &ctx, size, press(Key::Enter, Modifiers::NONE));
         assert_eq!(app.open, open);
+    }
+
+    /// A screen reader says what the columns, the lock and the sign for the order show.
+    #[test]
+    fn everything_has_a_name() {
+        let ctx = egui::Context::default();
+        let mut app = small(&ctx, "Wurzel");
+        ctx.enable_accesskit();
+        let mut names = |tab, size| {
+            app.tab = tab;
+            for _ in 0..3 {
+                run(&mut app, &ctx, size, Vec::new());
+            }
+            let nodes = run(&mut app, &ctx, size, Vec::new()).platform_output.accesskit_update.unwrap().nodes;
+            let named = nodes.iter().filter_map(|(_, n)| {
+                let click = n.supports_action(egui::accesskit::Action::Click);
+                let name = n.label().or(n.value()).or(n.placeholder()).map(str::to_string);
+                assert!(!click || name.is_some(), "{n:?}");
+                Some((name?, n.is_expanded()))
+            });
+            named.collect::<Vec<_>>()
+        };
+        let size = vec2(1280.0, 820.0);
+        let folders = names(Tab::Folders, size);
+        for (name, open) in [
+            ("Wurzel, 80,0 GB, 100,0 %", Some(true)),
+            ("Ordner, 40,0 GB, 50,0 %", Some(false)),
+            ("gesperrt, nicht lesbar, 0 B, 0,0 %", None),
+            ("Verweis, Verknüpfung, 0 B, 0,0 %", None),
+            ("Belegt, absteigend sortiert", None),
+            ("Größe", None),
+            ("Kachelkarte: Wurzel", None),
+            (".bin, 80,0 GB, 100,0 %, 2 Dateien", None),
+        ] {
+            assert!(folders.contains(&(name.into(), open)), "{name}: {folders:?}");
+        }
+        let dups = names(Tab::Dups, size);
+        for name in ["2 × 40,0 GB · 40,0 GB zu viel", "zwei.bin, 40,0 GB, Wurzel"] {
+            assert!(dups.contains(&(name.into(), None)), "{name}: {dups:?}");
+        }
     }
 
     #[test]
