@@ -183,7 +183,7 @@ dependencies = [
 [[package]]
 name = "app-settings"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.4#13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.7#aa307985acf516ad27982f4f8a35f82229edb20d"
 dependencies = [
  "serde",
  "serde_json",
@@ -1095,7 +1095,7 @@ dependencies = [
 [[package]]
 name = "egui-app-update"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.4#13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.7#aa307985acf516ad27982f4f8a35f82229edb20d"
 dependencies = [
  "egui",
  "egui-look",
@@ -1109,7 +1109,7 @@ dependencies = [
 [[package]]
 name = "egui-look"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.4#13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.7#aa307985acf516ad27982f4f8a35f82229edb20d"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -1141,6 +1141,17 @@ dependencies = [
  "type-map",
  "web-time",
  "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "egui-window"
+version = "0.0.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.7#aa307985acf516ad27982f4f8a35f82229edb20d"
+dependencies = [
+ "eframe",
+ "wgpu",
+ "windows-sys 0.61.2",
  "winit",
 ]
 
@@ -2965,9 +2976,7 @@ dependencies = [
  "serde",
  "serde_json",
  "trash",
- "wgpu",
  "windows-sys 0.61.2",
- "winit",
  "winresource",
 ]
 
@@ -3318,11 +3327,12 @@ dependencies = [
 [[package]]
 name = "rust-bausteine"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.4#13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.7#aa307985acf516ad27982f4f8a35f82229edb20d"
 dependencies = [
  "app-settings",
  "egui-app-update",
  "egui-look",
+ "egui-window",
 ]
 
 [[package]]
