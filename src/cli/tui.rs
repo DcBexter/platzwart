@@ -263,6 +263,9 @@ impl Tui {
         while tree.node(self.dir).is(GONE) && tree.node(self.dir).parent != NONE {
             self.dir = tree.node(self.dir).parent;
         }
+        if let Some(groups) = &mut self.groups {
+            dups::without_gone(tree, groups);
+        }
         match self.show {
             Show::Folders => self.rows = tree.kids(self.dir).to_vec(),
             Show::Files => {
@@ -270,9 +273,8 @@ impl Tui {
                 (self.rows, self.found) = (ids, (found, alloc));
             }
             Show::Dups => {
-                let groups = self.groups.get_or_insert_default();
-                dups::without_gone(tree, groups);
-                let all = groups.iter().enumerate().flat_map(|(at, g)| g.ids.iter().map(move |&i| (i, at)));
+                let all =
+                    self.groups.iter().flatten().enumerate().flat_map(|(at, g)| g.ids.iter().map(move |&i| (i, at)));
                 (self.rows, self.group_of) = all.take(MOST_ROWS).unzip();
             }
         }
@@ -546,9 +548,9 @@ impl Tui {
         self.job = Some(clean::start(tree, &ask.ids, self.copies(), ask.for_good, || {}));
     }
 
-    /// The groups count only while they are in sight.
+    /// They count in every list: whoever looked for them is warned of the last copy wherever it is chosen.
     fn copies(&self) -> &[dups::Group] {
-        self.groups.as_deref().filter(|_| self.show == Show::Dups).unwrap_or_default()
+        self.groups.as_deref().unwrap_or_default()
     }
 
     // ---- drawing
@@ -1280,6 +1282,44 @@ mod tests {
         assert!(picture(&mut s).contains("kopie.jpg") && s.rows.len() == 2);
         press(&mut s, &[KeyCode::Esc]);
         assert!(s.show == Show::Folders && picture(&mut s).contains("alt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Whoever looked for duplicates is warned in the folders too.
+    #[test]
+    fn copies_are_watched_in_every_list() {
+        let dir = std::env::temp_dir().join(format!("platzwart-tui-kopien-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("beide")).unwrap();
+        for name in ["beide/a", "beide/b", "c"] {
+            std::fs::write(dir.join(name), vec![1; 90_000]).unwrap();
+        }
+        let mut s = Tui::new(Some(sys::tidy(dir.to_str().unwrap())), Show::Dups);
+        settle(&mut s);
+        // the third one stays, and once it is gone no longer counts
+        press(&mut s, &[KeyCode::Esc, KeyCode::Char('D')]);
+        let p = picture(&mut s);
+        assert!(p.contains("Endgültig löschen?") && !p.contains("übrig bleibt"), "{p}");
+        press(&mut s, &[KeyCode::Esc, KeyCode::Down, KeyCode::Char('D'), KeyCode::Char('j')]);
+        settle(&mut s);
+        press(&mut s, &[KeyCode::Home, KeyCode::Char('D')]);
+        let p = picture(&mut s);
+        assert!(
+            s.show == Show::Folders
+                && !dir.join("c").exists()
+                && p.contains("beide")
+                && p.contains("keine Datei übrig bleibt: 1"),
+            "{p}"
+        );
+
+        // the other copy is another file by now
+        std::fs::write(dir.join("beide/b"), "neu").unwrap();
+        press(&mut s, &[KeyCode::Esc, KeyCode::Enter, KeyCode::Home, KeyCode::Char('D')]);
+        let p = picture(&mut s);
+        assert!(p.contains("Endgültig löschen?") && !p.contains("übrig bleibt"), "{p}");
+        s.at = s.rows.iter().position(|&i| s.tree.as_ref().unwrap().name(i) == "a").unwrap();
+        press(&mut s, &[KeyCode::Esc, KeyCode::Char('D'), KeyCode::Char('j')]);
+        settle(&mut s);
+        assert!(s.note.contains("hat sich geändert") && dir.join("beide/a").exists(), "{}", s.note);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

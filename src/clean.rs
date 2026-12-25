@@ -238,8 +238,9 @@ struct Going {
     copy_of: Option<Arc<[Seen]>>,
 }
 
-/// Deletes the entries in a thread of its own. Files in `copies` were chosen because there are others like them: they
-/// only go while that is still so. Whoever chooses a file by its name wants it gone, also when it was written to since.
+/// Deletes the entries in a thread of its own. Of files in `copies` it is known that there are others like them, and the
+/// question before said whether one stays: they only go while that is still so. Any other file goes, also when it was
+/// written to since.
 pub fn start(tree: &Tree, list: &[u32], copies: &[Group], for_good: bool, wake: impl Fn() + Send + 'static) -> Job {
     let ids: HashSet<u32> = list.iter().copied().collect();
     let mut copy_of = HashMap::new();
