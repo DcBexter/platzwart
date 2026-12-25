@@ -30,6 +30,8 @@ struct Ask {
     for_good: bool,
     /// how many of those chosen the system or the programs need
     stay: usize,
+    /// all that must be known before a yes stood on the screen
+    seen: bool,
 }
 
 /// The screen about the program.
@@ -349,7 +351,12 @@ impl Tui {
         if let Some(ask) = self.ask.take() {
             // what cannot be undone wants more than the key that opens folders
             if matches!(k.code, KeyCode::Char('j' | 'y')) || k.code == KeyCode::Enter && !ask.for_good {
-                self.delete(ask);
+                if ask.seen {
+                    self.delete(ask);
+                } else {
+                    // it is still there once the terminal is larger
+                    self.ask = Some(ask);
+                }
             }
             return;
         }
@@ -532,7 +539,7 @@ impl Tui {
         drop(protected);
         ids.sort_by_key(|&i| (std::cmp::Reverse(tree.node(i).alloc), i));
         if !ids.is_empty() {
-            self.ask = Some(Ask { stay: all - ids.len(), ids, for_good });
+            self.ask = Some(Ask { stay: all - ids.len(), ids, for_good, seen: false });
         } else if let Some(why) = why {
             self.warn(why);
         }
@@ -596,8 +603,9 @@ impl Tui {
             Some(tree) => self.entries(f, body, tree, shown),
             None => self.drive_rows(f, body, shown),
         }
-        if let (Some(tree), Some(ask)) = (&self.tree, &self.ask) {
-            question(f, tree, ask, self.lost(ask));
+        if let (Some(tree), Some(mut ask)) = (&self.tree, self.ask.take()) {
+            ask.seen = question(f, tree, &ask, self.lost(&ask));
+            self.ask = Some(ask);
         }
     }
 
@@ -976,27 +984,57 @@ fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str)
     ]
 }
 
+/// How many columns a text takes up; signs from East Asia take two.
+fn columns(s: &str) -> usize {
+    Span::raw(s).width()
+}
+
+/// As many of the characters as fit, with room left for the sign that some are missing.
+fn that_fit(chars: impl Iterator<Item = char>, most: usize) -> String {
+    let mut room = most.saturating_sub(1);
+    chars
+        .map_while(|c| {
+            room = room.checked_sub(columns(c.encode_utf8(&mut [0; 4])))?;
+            Some(c)
+        })
+        .collect()
+}
+
 /// Of a long path the end says more than the beginning.
 fn end_of(path: String, most: usize) -> String {
-    let long = path.chars().count();
-    if long <= most { path } else { format!("…{}", path.chars().skip(long + 1 - most).collect::<String>()) }
+    if columns(&path) <= most {
+        return path;
+    }
+    let end = that_fit(path.chars().rev(), most);
+    format!("…{}", end.chars().rev().collect::<String>())
+}
+
+fn start_of(name: String, most: usize) -> String {
+    if columns(&name) <= most { name } else { format!("{}…", that_fit(name.chars(), most)) }
+}
+
+/// Breaks a line of one colour between its words. A word too long for a row stays whole.
+fn folded(line: &Line, width: usize) -> Vec<Line<'static>> {
+    let style = line.spans.first().map_or(line.style, |s| line.style.patch(s.style));
+    let mut rows: Vec<String> = Vec::new();
+    for word in line.to_string().split_whitespace() {
+        match rows.last_mut() {
+            Some(row) if columns(row) + 1 + columns(word) <= width => *row += &format!(" {word}"),
+            _ => rows.push(word.into()),
+        }
+    }
+    rows.into_iter().map(|row| Line::styled(row, style)).collect()
 }
 
 /// `lost`: of so many groups of duplicates nothing would be left.
-fn question(f: &mut Frame, tree: &Tree, ask: &Ask, lost: usize) {
+/// Says whether all that must be known before a yes is on the screen. Of the names, only as many are shown as there is room for.
+fn question(f: &mut Frame, tree: &Tree, ask: &Ask, lost: usize) -> bool {
     let (mut size, mut n) = (0, 0);
     for &i in &ask.ids {
         let x = tree.node(i);
         (size, n) = (size + x.alloc, n + if x.is_dir() { x.files as u64 } else { 1 });
     }
-    let mut text = Vec::new();
-    for &i in ask.ids.iter().take(3) {
-        text.push(Line::from(entry_name(tree, i).bold()));
-        text.push(Line::from(end_of(harmless(&tree.path_of(tree.node(i).parent).display().to_string()), 66)).dim());
-    }
-    if ask.ids.len() > 3 {
-        text.push(format!("… {} {}", t("und weitere:", "and more:"), count(ask.ids.len() as u64 - 3)).into());
-    }
+    let mut text: Vec<Line> = Vec::new();
     text.push(format!("{} · {}", bytes(size), files(n)).into());
     if ask.stay > 0 {
         let stay = t("Bleiben stehen, weil das System sie braucht:", "Stay because the system needs them:");
@@ -1011,24 +1049,61 @@ fn question(f: &mut Frame, tree: &Tree, ask: &Ask, lost: usize) {
     } else {
         text.push(t("Umschalt+Entf löscht endgültig.", "Shift+Del deletes for good.").dim().into());
     }
-    text.push(Line::default());
     let yes = if ask.for_good { t("j", "y") } else { "Enter" };
-    text.push(vec![yes.cyan(), t(" ja   ", " yes   ").into(), "Esc".cyan(), t(" nein", " no").into()].into());
+    let keys = Line::from(vec![yes.cyan(), t(" ja   ", " yes   ").into(), "Esc".cyan(), t(" nein", " no").into()]);
     let title = if ask.for_good {
         t(" Endgültig löschen? ", " Delete for good? ")
     } else {
         t(" In den Papierkorb? ", " Into the recycle bin? ")
     };
+
     let all = f.area();
-    let (width, high) = (all.width.min(70), (text.len() as u16 + 4).min(all.height));
-    let area = Rect { x: (all.width - width) / 2, y: (all.height - high) / 2, width, height: high };
+    let width = all.width.min(70);
+    // without the frame, and beside the text a column on each side
+    let (wide, high) = (width.saturating_sub(4) as usize, all.height.saturating_sub(2) as usize);
+    let mut text: Vec<Line> = text.iter().flat_map(|line| folded(line, wide)).chain([keys]).collect();
+    let more = |shown: usize| usize::from(ask.ids.len() > shown);
+    let room = high.saturating_sub(text.len());
+    if room < 1 + more(1) || text.iter().any(|line| line.width() > wide) || columns(title) + 2 > width as usize {
+        let small = t(
+            "Das Terminal ist zu klein für die Löschfrage. Bitte vergrößern. Esc bricht ab.",
+            "The terminal is too small to ask about deleting. Please make it larger. Esc cancels.",
+        );
+        f.render_widget(Clear, all);
+        f.render_widget(Paragraph::new(small.red().bold()).wrap(Wrap { trim: true }), all);
+        return false;
+    }
+
+    // each name with its folder below, and an empty row before the keys; if need be the first name alone
+    let pairs = (1..=ask.ids.len().min(3)).rev().find(|&n| 2 * n + more(n) < room);
+    let mut names = Vec::new();
+    for &i in &ask.ids[..pairs.unwrap_or(1)] {
+        names.push(Line::from(start_of(entry_name(tree, i), wide).bold()));
+        if pairs.is_some() {
+            let folder = harmless(&tree.path_of(tree.node(i).parent).display().to_string());
+            names.push(Line::from(end_of(folder, wide)).dim());
+        }
+    }
+    let rest = ask.ids.len() - pairs.unwrap_or(1);
+    if rest > 0 {
+        names.push(format!("… {} {}", t("und weitere:", "and more:"), count(rest as u64)).into());
+    }
+    if names.len() < room {
+        text.insert(text.len() - 1, Line::default());
+    }
+    text.splice(0..0, names);
+
+    let edge = if text.len() + 2 <= high { 1 } else { 0 };
+    let height = (text.len() + 2 * edge + 2) as u16;
+    let area = Rect { x: (all.width - width) / 2, y: (all.height - height) / 2, width, height };
     let frame = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().red())
-        .padding(Padding::uniform(1))
+        .padding(Padding::symmetric(1, edge as u16))
         .title(title.bold());
     f.render_widget(Clear, area);
     f.render_widget(Paragraph::new(text).block(frame), area);
+    true
 }
 
 #[cfg(test)]
@@ -1036,14 +1111,20 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn picture(s: &mut Tui) -> String {
-        let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    fn picture_of(s: &mut Tui, width: u16, height: u16) -> String {
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
         term.backend().to_string()
     }
 
+    fn picture(s: &mut Tui) -> String {
+        picture_of(s, 100, 20)
+    }
+
+    /// As in the program, everything is drawn before the next key.
     fn press(s: &mut Tui, keys: &[KeyCode]) {
         for &k in keys {
+            picture(s);
             s.key(k.into());
         }
     }
@@ -1117,7 +1198,7 @@ mod tests {
     fn fits_into_any_window() {
         let mut s = Tui { tree: Some(Arc::new(crate::tree::tests::sample())), ..Default::default() };
         s.changed();
-        s.ask = Some(Ask { ids: vec![1, 2, 3, 4], for_good: true, stay: 1 });
+        s.ask = Some(Ask { ids: vec![1, 2, 3, 4], for_good: true, stay: 1, seen: false });
         for (w, h) in [(1, 1), (3, 2), (12, 4), (40, 8), (300, 90)] {
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             term.draw(|f| s.draw(f)).unwrap();
@@ -1177,6 +1258,59 @@ mod tests {
         assert!(picture(&mut s).contains("kopie.jpg") && s.rows.len() == 2);
         press(&mut s, &[KeyCode::Esc]);
         assert!(s.show == Show::Folders && picture(&mut s).contains("alt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What cannot be read must not be answered with yes.
+    #[test]
+    fn the_question_is_seen_as_a_whole_or_nothing_goes() {
+        let dir = std::env::temp_dir().join(format!("platzwart-tui-frage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = format!("e {}.bin", "langer Name ".repeat(8));
+        let names = ["a.bin", "b.bin", "c.bin", "d.bin", &long];
+        for (i, name) in names.iter().enumerate() {
+            std::fs::write(dir.join(name), vec![i as u8 / 3; 9_000]).unwrap();
+        }
+        let mut s = Tui::new(Some(sys::tidy(dir.to_str().unwrap())), Show::Dups);
+        settle(&mut s);
+        press(&mut s, &[KeyCode::Char(' '); 5]);
+        press(&mut s, &[KeyCode::Char('D')]);
+        s.ask.as_mut().unwrap().stay = 1;
+        // the sentences without the frame and without what lies behind, however they are broken into rows
+        let asked = |s: &mut Tui, width: u16, height: u16| {
+            let p = picture_of(s, width, height);
+            let inside = |l: &str| -> String {
+                let (left, wide) = (width.saturating_sub(70) as usize / 2 + 3, width.min(70) as usize - 4);
+                l.chars().skip(left).take(wide).chain([' ']).collect()
+            };
+            (p.lines().map(inside).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), p)
+        };
+        for (width, height) in [(80, 12), (80, 14), (40, 12), (72, 10), (100, 30)] {
+            let (text, p) = asked(&mut s, width, height);
+            for part in [
+                " weitere: ",
+                "KB · 5 Dateien",
+                "Bleiben stehen, weil das System sie braucht: 1",
+                "Gruppen, von denen keine Datei übrig bleibt: 2",
+                "Das lässt sich nicht rückgängig machen.",
+                "j ja Esc nein",
+            ] {
+                assert!(text.contains(part), "{part}\n{p}");
+            }
+        }
+
+        // too small for that: yes does nothing, but once there is room it can be said
+        for (width, height) in [(80, 7), (40, 9), (12, 24), (1, 1)] {
+            let p = picture_of(&mut s, width, height);
+            assert!(width < 40 || p.contains("zu klein") && p.contains("Esc"), "{p}");
+            s.key(KeyCode::Char('j').into());
+            assert!(s.job.is_none() && s.ask.is_some(), "{p}");
+        }
+        assert!(names.iter().all(|name| dir.join(name).exists()));
+        picture_of(&mut s, 80, 12);
+        s.key(KeyCode::Char('j').into());
+        settle(&mut s);
+        assert!(!names.iter().any(|name| dir.join(name).exists()), "{}", s.note);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
