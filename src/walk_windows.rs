@@ -229,7 +229,7 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
         }
         parts.push((l.blocks, l.part));
     }
-    let mut all = tree::gather(w.next.into_inner() as usize, parts);
+    let mut all = tree::gather(w.next.into_inner() as usize, parts)?;
     all.nodes[0].flags = DIR;
     // Windows hides the top of each drive, which says nothing
     if Path::new(path).parent().is_some()

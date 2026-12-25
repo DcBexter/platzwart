@@ -1,6 +1,7 @@
 //! All files and folders of a scan in flat arrays: one fixed-size record per entry, all names in one block.
 //! That keeps millions of entries small and lets every step after the scan run in parallel.
 
+use crate::text::t;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -401,8 +402,8 @@ impl Tree {
     /// Puts a fresh scan of folder `id` in the place of what was in it. The old records stay as `GONE`.
     pub fn replace(&mut self, id: u32, new: Tree) {
         let old = *self.node(id);
-        // what it leads to belongs elsewhere and may be counted there already
-        if old.is(JUNCTION) {
+        // what a link leads to belongs elsewhere and may be counted there already, and names need room
+        if old.is(JUNCTION) || self.names.len() + new.names.len() > MOST_NAMES {
             return;
         }
         for k in self.kids(id).to_vec() {
@@ -501,12 +502,20 @@ fn ending(name: &[u8]) -> &[u8] {
     }
 }
 
+/// Bytes of all names. A node has 32 bits for the place of its name: beyond that, a path would lead to another file. The
+/// scanners may add a few more after `gather`.
+const MOST_NAMES: usize = u32::MAX as usize / 4 * 3;
+
 /// The place in the whole, and where the nodes lie in their part.
 pub type Block = (usize, std::ops::Range<usize>);
 
 /// Puts blocks of nodes, each with the place it belongs to, into one array.
-pub fn gather(total: usize, parts: Vec<(Vec<Block>, Part)>) -> Part {
-    let mut names = Vec::with_capacity(parts.iter().map(|p| p.1.names.len()).sum());
+pub fn gather(total: usize, parts: Vec<(Vec<Block>, Part)>) -> Result<Part, String> {
+    let len = parts.iter().map(|p| p.1.names.len()).sum();
+    if len > MOST_NAMES {
+        return Err(t("Das sind zu viele Dateien für ein Mal.", "These are too many files at once.").into());
+    }
+    let mut names = Vec::with_capacity(len);
     let mut starts = Vec::new();
     for (_, p) in &parts {
         starts.push(names.len());
@@ -525,7 +534,7 @@ pub fn gather(total: usize, parts: Vec<(Vec<Block>, Part)>) -> Part {
             }
         }
     });
-    Part { nodes, names }
+    Ok(Part { nodes, names })
 }
 
 #[cfg(test)]
