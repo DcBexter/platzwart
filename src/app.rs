@@ -505,6 +505,7 @@ impl App {
             // after a deletion the list may still name what is gone
             if !self.files.stale {
                 (self.files.ids, self.files.found, self.files.alloc) = r;
+                self.stay_on_row(ctx);
             }
         }
         let Some(tree) = self.tree.clone() else { return };
@@ -589,12 +590,6 @@ impl App {
         let inside = |i| !dirs.is_empty() && tree.up(i).skip(1).any(|a| dirs.contains(&a));
         self.sel.iter().copied().filter(|&i| !inside(i)).collect()
     }
-    /// When the keyboard is on a row, it goes to the current one, wherever that is by now.
-    pub fn stay_on_row(&mut self, ctx: &egui::Context) {
-        let focus = ctx.memory(|m| m.focused());
-        self.scroll_to_cur |= focus.is_some() && focus == crate::view::row_focus(ctx);
-    }
-
 
     fn cur_path(&self) -> Option<PathBuf> {
         self.tree.as_ref().filter(|_| self.cur != NONE).map(|t| t.path_of(self.cur))
@@ -629,6 +624,8 @@ impl App {
     }
 
     fn deleted(&mut self, ctx: &egui::Context, done: Vec<clean::Done>, for_good: bool) {
+        let mut rows = self.shown();
+        let below = rows.split_off(rows.iter().position(|&i| i == self.cur).unwrap_or(rows.len()));
         let Some(tree) = &mut self.tree else { return };
         let tree = Arc::make_mut(tree);
         let ids: HashSet<u32> = done.iter().map(|d| d.id).collect();
@@ -637,8 +634,6 @@ impl App {
             (below.into_iter().filter(stays).collect(), rows.into_iter().rev().filter(stays).collect());
         let (mut gone, mut freed, mut bad, mut again) = (Vec::new(), 0, Vec::new(), Vec::new());
         let denied = done.iter().any(|d| d.denied);
-        let mut rows = self.shown();
-        let below = rows.split_off(rows.iter().position(|&i| i == self.cur).unwrap_or(rows.len()));
         for d in done {
             if d.gone {
                 freed += tree.node(d.id).alloc;
@@ -667,6 +662,7 @@ impl App {
             self.cur = below.into_iter().chain(above).find(|i| shown.contains(i)).unwrap_or(NONE);
             self.anchor = self.cur;
         }
+        self.stay_on_row(ctx);
         if !gone.is_empty() {
             self.note = freed_note(gone.len() as u64, freed, for_good);
         }
@@ -675,7 +671,6 @@ impl App {
         if !bad.is_empty() {
             if sys::CAN_ELEVATE && !self.admin && denied {
                 bad.push(
-        self.stay_on_row(ctx);
                     t(
                         "Mit Administratorrechten klappt es vielleicht: Datei → Als Administrator neu starten.",
                         "It may work with administrator rights: File → Restart as administrator.",
@@ -723,8 +718,9 @@ impl App {
             self.drives = d;
         }
         if let Some(now) = self.space_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            (self.space, self.space_rx) = (now.or(self.space), None);
-            self.tiles.stale |= self.set.free;
+            let before = self.space;
+            (self.space, self.space_rx) = (now.or(before), None);
+            self.tiles.stale |= self.set.free && self.space != before;
         }
         if let Some(r) = self.scan.as_ref().and_then(|s| s.rx.try_recv().ok())
             && let Some(s) = self.scan.take()
@@ -1255,6 +1251,26 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn what_comes_too_late_or_finds_no_room() {
+        let ctx = egui::Context::default();
+        let mut app = with_copies(&ctx);
+        let mut part = crate::tree::Part::default();
+        part.nodes.push(crate::tree::Node { flags: DIR, ..Default::default() });
+        part.names.resize(1 << 20, 0);
+        app.tree = Some(Arc::new(Tree::build(part, 0, "x".into())));
+        let job = scan::start("gibt es nicht".into(), Some(0), || {});
+        app.scanned(&ctx, job, (Ok((crate::tree::tests::sample(), Way::Folders)), Duration::ZERO));
+        assert!(app.note.contains("Kein Platz mehr") && app.tree.as_ref().unwrap().nodes.len() == 1);
+        // how full the drive before was
+        let (tx, rx) = mpsc::channel();
+        app.space_rx = Some(rx);
+        app.one(&ctx, Act::Home);
+        let _ = tx.send(Some((2, 1)));
+        app.collect(&ctx);
+        assert!(app.space.is_none());
+    }
+
     /// Only then Windows can be asked for rights, and with a quote in the path never.
     #[cfg(windows)]
     #[test]
@@ -1267,6 +1283,10 @@ mod tests {
         }
         app.one(&ctx, Act::Scan("\"D:/a b\"".into()));
         assert_eq!(app.scan.as_ref().unwrap().path, "D:\\a b");
+        // with more rights the program starts in another folder
+        app.one(&ctx, Act::Scan("gibt es nicht".into()));
+        let whole = std::env::current_dir().unwrap().join("gibt es nicht");
+        assert_eq!(app.scan.as_ref().unwrap().path, whole.display().to_string());
         app.stop_scan();
     }
 

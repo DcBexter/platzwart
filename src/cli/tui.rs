@@ -57,6 +57,7 @@ struct Tui {
     took: Duration,
     /// total and free bytes of the drive
     space: Option<(u64, u64)>,
+    space_rx: Option<mpsc::Receiver<Option<(u64, u64)>>>,
     /// the folder that is shown
     dir: u32,
     show: Show,
@@ -122,7 +123,8 @@ impl Tui {
                 std::mem::forget(self);
                 return Ok(end);
             }
-            let reads = self.scan.is_some() || self.drives_rx.is_some() || self.search.is_some();
+            let reads =
+                self.scan.is_some() || self.drives_rx.is_some() || self.space_rx.is_some() || self.search.is_some();
             let busy = reads || self.job.is_some() || self.news.rx.is_some() || self.looking.is_some();
             if event::poll(if busy { TICK } else { Duration::from_secs(3600) })?
                 && let Event::Key(k) = event::read()?
@@ -136,6 +138,14 @@ impl Tui {
 
     fn load_drives(&mut self) {
         self.drives_rx = Some(scan::drives(&self.drives, || {}));
+    }
+
+    /// How full the drive is. It is asked in a thread of its own: one on the network may not answer.
+    fn load_space(&mut self) {
+        let Some(path) = self.tree.as_ref().map(|t| t.path.clone()).filter(|p| scan::is_drive(p)) else { return };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || tx.send(sys::space(&path)));
+        self.space_rx = Some(rx);
     }
 
     /// The same drive stays chosen, wherever it stands now.
@@ -155,6 +165,9 @@ impl Tui {
             Some(Ok(d)) => self.set_drives(d),
             Some(Err(mpsc::TryRecvError::Disconnected)) => self.drives_rx = None,
             _ => {}
+        }
+        if let Some(space) = self.space_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            (self.space, self.space_rx) = (space, None);
         }
         if let Some(r) = self.scan.as_ref().and_then(|s| s.rx.try_recv().ok())
             && let Some(s) = self.scan.take()
@@ -202,9 +215,10 @@ impl Tui {
                 }
             }
             (Ok((new, _)), ..) => {
-                self.space = sys::space(&s.path).filter(|_| scan::is_drive(&s.path));
+                (self.space, self.space_rx) = (None, None);
                 (self.dir, self.took, self.at, self.top) = (new.root, took, 0, 0);
                 self.tree = Some(Arc::new(new));
+                self.load_space();
                 self.stop_search();
                 self.marked.clear();
                 self.changed();
@@ -241,8 +255,8 @@ impl Tui {
         }
         tree.remove(&gone);
         self.scan = again.map(|id| scan::start(tree.path_of(id).display().to_string(), Some(id), || {}));
-        self.space = self.space.and(sys::space(&tree.path));
         self.marked.clear();
+        self.load_space();
         self.changed();
         if !gone.is_empty() {
             self.note = freed_note(gone.len() as u64, freed, for_good);
