@@ -2,8 +2,8 @@
 
 use crate::app::{Act, App, MOST_ROWS, NAME, Settings, Sort, Tab};
 use crate::look::{
-    Pal, bold, bytes, context_menu, count, date, decimal, files, icon, icons, menu_bar, menu_button, pal, share_color,
-    step, t, title,
+    BandButton, Pal, bold, bytes, context_menu, count, date, decimal, files, icon, icons, menu_bar, menu_button,
+    menu_check, menu_radio, pal, share_color, step, t, title,
 };
 use crate::scan::Drive;
 use crate::scan::Way;
@@ -261,26 +261,29 @@ impl App {
             let one = free && self.cur != NONE;
             let acts = &mut self.acts;
             let mut b = |ui: &mut Ui, sign, text, tip: &str, on, color, act: Act| {
-                if tool(ui, sign, text, tip, on, color) {
+                let mut button = ui.add_enabled(on, BandButton::new(sign, text).color(color));
+                if !tip.is_empty() {
+                    button = button.on_hover_text(tip).on_disabled_hover_text(tip);
+                }
+                if button.clicked() {
                     acts.push(act);
                 }
             };
-            let normal = ui.visuals().text_color();
             b(
                 ui,
                 icon::HOUSE,
                 t("Laufwerke", "Drives"),
                 t("Anderes Laufwerk oder anderen Ordner wählen", "Choose another drive or folder"),
                 idle,
-                normal,
+                p.accent,
                 Act::Home,
             );
             if self.scan.is_some() {
-                b(ui, icon::X, t("Abbrechen", "Cancel"), "", true, normal, Act::Stop);
+                b(ui, icon::X, t("Abbrechen", "Cancel"), "", true, p.accent, Act::Stop);
             } else {
-                b(ui, icon::ARROW_CLOCKWISE, t("Neu einlesen", "Read again"), "F5", free, normal, Act::Rescan);
+                b(ui, icon::ARROW_CLOCKWISE, t("Neu einlesen", "Read again"), "F5", free, p.accent, Act::Rescan);
             }
-            divider(ui);
+            ui.separator();
             b(
                 ui,
                 icon::TRASH,
@@ -299,28 +302,28 @@ impl App {
                 p.danger,
                 Act::Delete { for_good: true },
             );
-            divider(ui);
-            b(ui, icon::ARROW_SQUARE_OUT, t("Öffnen", "Open"), "", one, normal, Act::Open);
+            ui.separator();
+            b(ui, icon::ARROW_SQUARE_OUT, t("Öffnen", "Open"), "", one, p.accent, Act::Open);
             let name = if cfg!(windows) { "Explorer" } else { t("Ordner", "Folder") };
-            b(ui, icon::FOLDER_OPEN, name, show_name(), one, normal, Act::Show);
+            b(ui, icon::FOLDER_OPEN, name, show_name(), one, p.accent, Act::Show);
             b(
                 ui,
                 icon::COPY,
                 t("Pfad", "Path"),
                 t("Pfad kopieren (Strg+C)", "Copy the path (Ctrl+C)"),
                 one,
-                normal,
+                p.accent,
                 Act::CopyPath,
             );
-            b(ui, icon::INFO, t("Eigenschaften", "Properties"), "Alt+Enter", one, normal, Act::Properties);
-            divider(ui);
+            b(ui, icon::INFO, t("Eigenschaften", "Properties"), "Alt+Enter", one, p.accent, Act::Properties);
+            ui.separator();
             b(
                 ui,
                 icon::MAGNIFYING_GLASS_PLUS,
                 t("Vergrößern", "Zoom in"),
                 t("Nur den gewählten Ordner auf der Karte zeigen", "Show only the chosen folder on the map"),
                 one && self.set.map,
-                normal,
+                p.accent,
                 Act::Zoom(self.cur),
             );
             let zoomed = self.tree.as_ref().is_some_and(|t| t.root != self.tiles.root);
@@ -330,11 +333,11 @@ impl App {
                 t("Verkleinern", "Zoom out"),
                 t("Eine Ebene höher (Rücktaste)", "One level up (Backspace)"),
                 zoomed && self.set.map,
-                normal,
+                p.accent,
                 Act::ZoomOut,
             );
-            divider(ui);
-            b(ui, icon::MAGNIFYING_GLASS, t("Suchen", "Search"), t("Strg+F", "Ctrl+F"), true, normal, Act::Search);
+            ui.separator();
+            b(ui, icon::MAGNIFYING_GLASS, t("Suchen", "Search"), t("Strg+F", "Ctrl+F"), true, p.accent, Act::Search);
         });
     }
 
@@ -822,32 +825,37 @@ fn show_name() -> &'static str {
 /// True when something was changed.
 fn view_menu(ui: &mut Ui, set: &mut Settings) -> bool {
     let mut changed = false;
-    changed |= ui.checkbox(&mut set.types, t("Dateitypen", "File types")).changed();
-    changed |= ui.checkbox(&mut set.map, t("Kachelkarte", "Tile map")).changed();
-    changed |= ui.checkbox(&mut set.names, t("Ordnernamen auf der Karte", "Folder names on the map")).changed();
-    changed |= ui.checkbox(&mut set.free, t("Freier Speicher auf der Karte", "Free space on the map")).changed();
+    changed |= menu_check(ui, &mut set.types, t("Dateitypen", "File types"), "").changed();
+    changed |= menu_check(ui, &mut set.map, t("Kachelkarte", "Tile map"), "").changed();
+    changed |= menu_check(ui, &mut set.names, t("Ordnernamen auf der Karte", "Folder names on the map"), "").changed();
+    changed |= menu_check(ui, &mut set.free, t("Freier Speicher auf der Karte", "Free space on the map"), "").changed();
     ui.separator();
     for (key, name) in [
         ("", t("Farben wie im System", "Colours of the system")),
         ("light", t("Hell", "Light")),
         ("dark", t("Dunkel", "Dark")),
     ] {
-        changed |= ui.radio_value(&mut set.theme, key.into(), name).changed();
+        if menu_radio(ui, set.theme == key, name, "").clicked() && set.theme != key {
+            (set.theme, changed) = (key.into(), true);
+        }
     }
     ui.separator();
     for (key, name) in
         [("", t("Sprache wie im System", "Language of the system")), ("de", "Deutsch"), ("en", "English")]
     {
-        changed |= ui.radio_value(&mut set.language, key.into(), name).changed();
+        if menu_radio(ui, set.language == key, name, "").clicked() && set.language != key {
+            (set.language, changed) = (key.into(), true);
+        }
     }
     ui.separator();
     if sys::CAN_ELEVATE {
         let name =
             t("Für ganze Laufwerke Administratorrechte anfordern", "Ask for administrator rights for whole drives");
-        changed |= ui.checkbox(&mut set.ask_admin, name).changed();
+        changed |= menu_check(ui, &mut set.ask_admin, name, "").changed();
     }
     changed |=
-        ui.checkbox(&mut set.ask_bin, t("Vor dem Papierkorb nachfragen", "Ask before using the recycle bin")).changed();
+        menu_check(ui, &mut set.ask_bin, t("Vor dem Papierkorb nachfragen", "Ask before using the recycle bin"), "")
+            .changed();
     changed
 }
 
@@ -942,39 +950,6 @@ fn tab_button(ui: &mut Ui, name: &str, on: bool) -> bool {
         ui.painter().rect_filled(line, 1.5, p.accent);
     }
     r.clicked()
-}
-
-/// A button of the tool bar: a sign with a word below it.
-fn tool(ui: &mut Ui, sign: &str, name: &str, tip: &str, on: bool, color: Color32) -> bool {
-    let p = pal(ui);
-    let ink = ui.visuals().text_color();
-    let (sense, ink, color) = if on {
-        (Sense::click(), ink, color)
-    } else {
-        (Sense::hover(), ink.gamma_multiply(0.5), color.gamma_multiply(0.4))
-    };
-    let g = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.0), ink);
-    let (rect, r) = ui.allocate_exact_size(vec2((g.size().x + 16.0).max(62.0), 50.0), sense);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
-    if on && (r.hovered() || r.has_focus()) {
-        let edge = if r.has_focus() { Stroke::new(1.0, p.accent) } else { Stroke::NONE };
-        ui.painter().rect(
-            rect,
-            6.0,
-            if r.is_pointer_button_down_on() { p.selected } else { p.hover },
-            edge,
-            StrokeKind::Inside,
-        );
-    }
-    ui.painter().text(rect.center_top() + vec2(0.0, 17.0), Align2::CENTER_CENTER, sign, icons(19.0), color);
-    ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + 31.0), g, ink);
-    let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
-    r.clicked()
-}
-
-fn divider(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(9.0, 50.0), Sense::hover());
-    ui.painter().vline(r.center().x, r.shrink2(vec2(0.0, 7.0)).y_range(), Stroke::new(1.0, pal(ui).line));
 }
 
 fn item(ui: &mut Ui, acts: &mut Vec<Act>, on: bool, name: &str, key: &str, act: impl FnOnce() -> Act) {
