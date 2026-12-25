@@ -60,7 +60,7 @@ pub fn main() -> eframe::Result {
     {
         use std::io::{IsTerminal, stderr, stdin, stdout};
         let terminal = stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
-        let desktop = ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+        let desktop = crate::is_set("DISPLAY") || crate::is_set("WAYLAND_DISPLAY");
         if is_for_terminal(&args, terminal, desktop) {
             become_terminal_program();
         }

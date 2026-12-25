@@ -102,7 +102,7 @@ pub struct Files {
     pub sort: Sort,
     pub focus: bool,
     rx: Option<mpsc::Receiver<(Vec<u32>, usize, u64)>>,
-    stale: bool,
+    pub stale: bool,
 }
 
 impl Default for Sort {
@@ -514,10 +514,6 @@ impl App {
             sort_ids(&tree, &mut ids, sort);
             (ids, found, alloc)
         }));
-    }
-
-    pub fn files_changed(&mut self) {
-        self.files.stale = true;
     }
 
     // ---- choosing

@@ -67,6 +67,11 @@ pub fn decimal(v: f64, places: usize) -> String {
     if german() { s.replace('.', ",") } else { s }
 }
 
+/// 0.571 → 57,1 %
+pub fn percent(part: f64) -> String {
+    format!("{} %", decimal(part * 100.0, 1))
+}
+
 pub fn bytes(n: u64) -> String {
     let mut v = n as f64;
     for unit in ["B", "KB", "MB", "GB"] {

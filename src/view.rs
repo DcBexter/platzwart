@@ -2,11 +2,10 @@
 
 use crate::app::{Act, App, MOST_ROWS, NAME, Sort, Tab};
 use crate::look::{
-    Pal, bold, bytes, context_menu, count, date, decimal, files, icon, icons, menu_bar, menu_button, pal, share_color,
-    step, t, title,
+    Pal, bold, bytes, context_menu, count, date, decimal, files, icon, icons, menu_bar, menu_button, pal, percent,
+    share_color, step, t, title,
 };
-use crate::scan::Drive;
-use crate::scan::Way;
+use crate::scan::{Drive, Way};
 use crate::settings::Settings;
 use crate::sys;
 use crate::tree::{DENIED, HIDDEN, JUNCTION, LINK, NONE, Tree};
@@ -154,7 +153,7 @@ impl App {
             self.acts.push(Act::NewVersion);
         }
         if self.admin {
-            ui.label(RichText::new(t("Administrator", "Administrator")).small().color(p.weak));
+            ui.label(RichText::new("Administrator").small().color(p.weak));
             ui.label(RichText::new(icon::SHIELD).font(icons(13.0)).color(p.weak));
         }
     }
@@ -472,7 +471,7 @@ impl App {
 
     fn folder_list(&mut self, ui: &mut Ui, tree: &Arc<Tree>) {
         let cols: [Col; 7] = [
-            (t("Name", "Name"), 0.0, false),
+            ("Name", 0.0, false),
             (t("Anteil", "Share"), 92.0, false),
             (t("Größe", "Size"), 82.0, true),
             (t("Belegt", "Allocated"), 82.0, true),
@@ -504,8 +503,7 @@ impl App {
                     ));
                 }
                 r.widget_info(|| {
-                    let part = format!("{} %", decimal(share(tree, id) * 100.0, 1));
-                    let text = format!("{}, {part}", spoken(tree, id));
+                    let text = format!("{}, {}", spoken(tree, id), percent(share(tree, id)));
                     egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), text)
                 });
                 if kids {
@@ -547,13 +545,13 @@ impl App {
                 r.request_focus();
             }
             if r.changed() {
-                self.files_changed();
+                self.files.stale = true;
             }
             if let Some(e) = self.files.only {
                 let text = format!("{}  ✕", ext_name(tree, e));
                 if ui.button(text).on_hover_text(t("Wieder alle Typen zeigen", "Show all types again")).clicked() {
                     self.files.only = None;
-                    self.files_changed();
+                    self.files.stale = true;
                 }
             }
             let mut text = format!("{} · {}", files(self.files.found as u64), bytes(self.files.alloc));
@@ -563,13 +561,7 @@ impl App {
             }
             ui.add(egui::Label::new(RichText::new(text).color(p.weak)).truncate());
         });
-        let cols: [Col; 5] = [
-            (t("Name", "Name"), 0.0, false),
-            (t("Ordner", "Folder"), 300.0, false),
-            (t("Größe", "Size"), 82.0, true),
-            (t("Belegt", "Allocated"), 82.0, true),
-            (t("Geändert", "Modified"), 86.0, true),
-        ];
+        let cols = file_cols();
         // the columns of this list under the numbers `compare` knows
         const BY: [usize; 5] = [0, usize::MAX, 2, 3, 6];
         let ids = std::mem::take(&mut self.files.ids);
@@ -584,7 +576,7 @@ impl App {
         self.files.ids = ids;
         if let Some(s) = sort.filter(|s| BY[s.by] != usize::MAX) {
             self.files.sort = Sort { by: BY[s.by], up: s.up };
-            self.files_changed();
+            self.files.stale = true;
         }
     }
 
@@ -649,13 +641,7 @@ impl App {
             .flat_map(|(g, x)| std::iter::once(Err(g)).chain(x.ids.iter().map(|&i| Ok(i))))
             .take(MOST_ROWS)
             .collect();
-        let cols: [Col; 5] = [
-            (t("Name", "Name"), 0.0, false),
-            (t("Ordner", "Folder"), 300.0, false),
-            (t("Größe", "Size"), 82.0, true),
-            (t("Belegt", "Allocated"), 82.0, true),
-            (t("Geändert", "Modified"), 86.0, true),
-        ];
+        let cols = file_cols();
         let to =
             std::mem::take(&mut self.scroll_to_cur).then(|| lines.iter().position(|&l| l == Ok(self.cur))).flatten();
         let (sel, cur, acts, colors) = (&self.sel, self.cur, &mut self.acts, &self.colors);
@@ -707,8 +693,8 @@ impl App {
             let id = types[i];
             let e = &tree.exts[id as usize];
             r.widget_info(|| {
-                let part = decimal(e.alloc as f64 / all * 100.0, 1);
-                let text = format!("{}, {}, {part} %, {}", ext_name(tree, id), bytes(e.alloc), files(e.files as u64));
+                let (part, many) = (percent(e.alloc as f64 / all), files(e.files as u64));
+                let text = format!("{}, {}, {part}, {many}", ext_name(tree, id), bytes(e.alloc));
                 egui::WidgetInfo::selected(egui::Role::Row, true, only == Some(id), text)
             });
             paint_row(ui, r, only == Some(id), false);
@@ -1156,7 +1142,7 @@ fn share_cell(ui: &Ui, cell: Rect, part: f64, p: &Pal) {
     ui.painter().text(
         r.right_center() - vec2(5.0, 0.0),
         Align2::RIGHT_CENTER,
-        format!("{} %", decimal(part * 100.0, 1)),
+        percent(part),
         FontId::proportional(12.0),
         ui.visuals().text_color(),
     );
@@ -1239,6 +1225,17 @@ fn folder_row(ui: &Ui, tree: &Tree, id: u32, cells: &[Rect], x: f32, weak: Color
     {
         right(ui, *c, s, weak);
     }
+}
+
+/// Files and duplicates have the same columns, and a width that was dragged counts for both.
+fn file_cols() -> [Col; 5] {
+    [
+        ("Name", 0.0, false),
+        (t("Ordner", "Folder"), 300.0, false),
+        (t("Größe", "Size"), 82.0, true),
+        (t("Belegt", "Allocated"), 82.0, true),
+        (t("Geändert", "Modified"), 86.0, true),
+    ]
 }
 
 #[allow(clippy::too_many_arguments)]

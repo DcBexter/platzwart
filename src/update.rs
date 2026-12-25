@@ -49,7 +49,7 @@ fn translate(english: &'static str) -> &'static str {
 
 /// Whether the look for updates at the start is switched off from outside, whatever the settings say.
 pub fn is_off_by_variable() -> bool {
-    std::env::var_os("PLATZWART_NO_UPDATE_CHECK").is_some_and(|v| !v.is_empty())
+    crate::is_set("PLATZWART_NO_UPDATE_CHECK")
 }
 
 /// The settings for the start. They are a copy, so that the variable does not end up in the file.

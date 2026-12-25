@@ -3,10 +3,10 @@
 mod tui;
 
 use crate::settings::{self, Settings};
-use crate::text::{self, bytes, count, decimal, files, reason, t};
+use crate::text::{self, bytes, count, decimal, files, percent, reason, t};
 use crate::tree::{DENIED, JUNCTION, Tree};
 use crate::update::{self, TERMINAL};
-use crate::{dups, scan, sys};
+use crate::{dups, is_set, scan, sys};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -136,10 +136,6 @@ fn part(n: u64, of: u64) -> f64 {
     n as f64 / of.max(1) as f64
 }
 
-fn percent(part: f64) -> String {
-    format!("{} %", decimal(part * 100.0, 1))
-}
-
 /// The name as it stands in a list: folders end with the sign for it.
 fn entry_name(tree: &Tree, id: u32) -> String {
     let n = tree.node(id);
@@ -186,10 +182,6 @@ fn summary(tree: &Tree, id: u32, took: Duration) -> String {
 /// "120.000 Dateien · 88,1 GB"
 fn so_far(p: &scan::Progress) -> String {
     format!("{} · {}", files(p.files.load(Relaxed) as u64), bytes(p.bytes.load(Relaxed)))
-}
-
-fn is_set(variable: &str) -> bool {
-    std::env::var_os(variable).is_some_and(|v| !v.is_empty())
 }
 
 /// When was looked for a newer version and which one was found.
@@ -437,7 +429,7 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
     #[cfg(not(windows))]
     let ansi = std::env::var_os("TERM").is_some_and(|t| t != "dumb");
     let bars = io::stdout().is_terminal();
-    let colors = bars && ansi && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    let colors = bars && ansi && !is_set("NO_COLOR");
     let mut out = Out { to: io::BufWriter::new(io::stdout().lock()), colors, bars };
     let done = match args.path {
         // the last list has all that answered

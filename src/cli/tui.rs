@@ -1,14 +1,14 @@
 //! The view for the terminal: choose a drive, walk through its folders, search, put things into the recycle bin.
 //! It uses the sixteen colours of the terminal, so that it fits light and dark ones.
 
-use super::{News, Show, bar, compared, entry_name, folder_of, harmless, is_set, largest, part, percent};
+use super::{News, Show, bar, compared, entry_name, folder_of, harmless, largest, part};
 use super::{save_no_update_look, so_far, summary};
 use crate::scan::{self, Drive};
 use crate::settings::{self, Settings};
-use crate::text::{bytes, count, date, decimal, files, freed_note, t};
+use crate::text::{bytes, count, date, decimal, files, freed_note, percent, t};
 use crate::tree::{DENIED, GONE, NONE, Tree};
 use crate::update::{self, TERMINAL};
-use crate::{clean, dups, sys};
+use crate::{clean, dups, is_set, sys};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
@@ -540,14 +540,12 @@ impl Tui {
 
     fn delete(&mut self, ask: Ask) {
         let Some(tree) = &self.tree else { return };
-        let copies = self.groups.as_deref().filter(|_| self.show == Show::Dups).unwrap_or_default();
-        self.job = Some(clean::start(tree, &ask.ids, copies, ask.for_good, || {}));
+        self.job = Some(clean::start(tree, &ask.ids, self.copies(), ask.for_good, || {}));
     }
 
-    /// Groups of which no file would be left.
-    fn lost(&self, tree: &Tree, ask: &Ask) -> usize {
-        let groups = self.groups.as_deref().filter(|_| self.show == Show::Dups);
-        dups::lost(tree, groups.unwrap_or_default(), &ask.ids)
+    /// The groups count only while they are in sight.
+    fn copies(&self) -> &[dups::Group] {
+        self.groups.as_deref().filter(|_| self.show == Show::Dups).unwrap_or_default()
     }
 
     // ---- drawing
@@ -597,7 +595,7 @@ impl Tui {
             None => self.drive_rows(f, body, shown),
         }
         if let (Some(tree), Some(mut ask)) = (&self.tree, self.ask.take()) {
-            ask.seen = question(f, tree, &ask, self.lost(tree, &ask));
+            ask.seen = question(f, tree, &ask, dups::lost(tree, self.copies(), &ask.ids));
             self.ask = Some(ask);
         }
     }

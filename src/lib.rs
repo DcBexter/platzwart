@@ -23,3 +23,8 @@ mod view;
 #[cfg_attr(not(windows), path = "walk_linux.rs")]
 mod walk;
 pub mod window;
+
+/// Whether an environment variable is there and not empty.
+fn is_set(variable: &str) -> bool {
+    std::env::var_os(variable).is_some_and(|v| !v.is_empty())
+}
