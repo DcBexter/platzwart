@@ -958,7 +958,7 @@ fn key_lines(width: usize) -> Vec<Line<'static>> {
         ("← Esc", t("zurück", "back")),
         ("f Tab", t("größte Dateien", "largest files")),
         ("/", t("suchen", "search")),
-        ("r", t("neu einlesen", "read again")),
+        ("r", t("Ordner neu einlesen, oben alles", "read folder again; at top, all")),
     ];
     let right = [
         ("u", t("Duplikate", "duplicates")),
@@ -968,11 +968,13 @@ fn key_lines(width: usize) -> Vec<Line<'static>> {
         (t("⇧Entf D", "⇧Del D"), t("endgültig löschen", "delete for good")),
         ("q", t("Ende", "quit")),
     ];
-    let one = |(key, what): (&str, &str)| [format!("{key:<11}").cyan(), format!("{what:<25}").into()];
-    if width < 72 {
-        return left.into_iter().chain(right).map(|k| Line::from_iter(one(k))).collect();
+    let one = |(key, what): (&str, &str), to, end| [format!("{key:<to$}").cyan(), format!("{what:<end$}").into()];
+    // what a terminal with 80 columns has within its frame
+    if width < 76 {
+        return left.into_iter().chain(right).map(|k| Line::from_iter(one(k, 11, 0))).collect();
     }
-    left.into_iter().zip(right).map(|(l, r)| Line::from_iter(one(l).into_iter().chain(one(r)))).collect()
+    let both = left.into_iter().zip(right);
+    both.map(|(l, r)| Line::from_iter(one(l, 11, 32).into_iter().chain(one(r, 9, 0)))).collect()
 }
 
 fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str, width: usize) -> Vec<Line<'static>> {
@@ -1629,7 +1631,7 @@ mod tests {
             "größte Dateien",
             "Duplikate",
             "suchen",
-            "neu einlesen",
+            "Ordner neu einlesen",
             "markieren",
             "bis auf die neueste",
             "Papierkorb",
@@ -1637,6 +1639,15 @@ mod tests {
         ];
         let p = picture_of(&mut s, 80, 12);
         assert!(words.iter().all(|w| p.contains(w)) && p.contains("↑↓ blättern"), "{p}");
+        // the longest ones beside each other
+        assert!(p.contains(" Ordner neu einlesen, oben alles ") && p.contains(" alle bis auf die neueste "), "{p}");
+        crate::text::ENGLISH.set(true);
+        let p = picture_of(&mut s, 80, 12);
+        crate::text::ENGLISH.set(false);
+        assert!(
+            ["read folder again; at top, all ", "move, also Home End ", " quit "].iter().all(|w| p.contains(w)),
+            "{p}"
+        );
         // in a narrow one below each other
         let first = picture_of(&mut s, 40, 12);
         s.key(KeyCode::PageDown.into());
