@@ -281,12 +281,17 @@ fn work(
     std::thread::spawn(move || {
         let one = |Going { id, path, copies }: Going| {
             let checked = still_there(Path::new(&root), real.as_deref(), &path);
-            let checked = checked.and_then(|()| copies.iter().try_for_each(|(file, stay)| still_a_copy(file, stay)));
+            let mut copies = copies.iter().take_while(|_| !stop.load(Relaxed));
+            let checked = checked.and_then(|()| copies.try_for_each(|(file, stay)| still_a_copy(file, stay)));
+            // comparing many files takes a while, and until here nothing of this entry has gone
+            if stop.load(Relaxed) {
+                return None;
+            }
             let refused = checked.is_err();
             let r = checked.and_then(|()| if for_good { remove(&path) } else { recycle(&path) });
             at.fetch_add(1, Relaxed);
             wake();
-            Done {
+            Some(Done {
                 id,
                 // `NotFound` would also be a network that is off
                 gone: !refused
@@ -297,9 +302,9 @@ fn work(
                 path,
                 error: r.as_ref().err().map(reason),
                 denied: r.is_err_and(|e| e.kind() == ErrorKind::PermissionDenied),
-            }
+            })
         };
-        let done = list.into_iter().take_while(|_| !stop.load(Relaxed)).map(one).collect();
+        let done = list.into_iter().map_while(one).collect();
         let _ = tx.send(done);
         wake();
     });
@@ -761,6 +766,29 @@ pub mod tests {
         let done = job.rx.recv().unwrap();
         assert!(done.len() == 1 && done[0].gone && job.at.load(Relaxed) == 1);
         assert_eq!(files.each_ref().map(|f| f.exists()), [false, true, true]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Comparing all files of a large folder takes a while, and until it is over nothing of the folder has gone.
+    #[test]
+    fn a_stop_counts_while_copies_are_compared() {
+        let dir = folder("platzwart-vergleich-");
+        for name in ["zuerst", "weg", "bleibt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let tree = crate::scan::scan(&text(&dir), false, &Default::default()).unwrap().0;
+        let seen = |name: &str| Seen::new(&tree, (1..4).find(|&i| tree.name(i) == name).unwrap());
+        let stay: Arc<[Seen]> = [seen("bleibt")].into();
+        let mut large = going(2, &dir.join("weg"));
+        large.copies = (0..10_000).map(|_| (seen("weg"), stay.clone())).collect();
+        let (told, first) = mpsc::channel();
+        let list = vec![going(1, &dir.join("zuerst")), large];
+        let job = work(text(&dir), led_to(&dir), list, true, move || _ = told.send(()));
+        first.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        job.stop.store(true, Relaxed);
+        let done = job.rx.recv().unwrap();
+        assert!(done.len() == 1 && done[0].gone && dir.join("weg").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
