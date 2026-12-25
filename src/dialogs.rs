@@ -25,8 +25,18 @@ impl Face {
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
-    let Some(mut d) = app.dialog.take() else { return };
+    let Some(mut d) = app.dialog.take() else {
+        // only now: in the picture that closed the dialog, nothing behind it takes the keyboard yet
+        if let Some(before) = app.before_dialog.take() {
+            ctx.memory_mut(|m| m.request_focus(before));
+            ctx.request_repaint();
+        }
+        return;
+    };
     let mut f = Face { close: false, fresh: std::mem::take(&mut app.fresh_dialog) };
+    if f.fresh {
+        app.before_dialog = ctx.memory(|m| m.focused());
+    }
     let head = match &d {
         Dialog::Delete(q) if q.for_good => {
             format!("{}  {}", icon::WARNING, t("Endgültig löschen?", "Delete for good?"))
@@ -40,7 +50,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Delete(q) => confirm(app, ui, &mut f, q),
         Dialog::Text { lines, .. } => message(ui, &mut f, lines),
     });
-    if !(f.close || r.should_close()) && app.dialog.is_none() {
+    if f.close || r.should_close() {
+        ctx.request_repaint();
+    } else if app.dialog.is_none() {
         app.dialog = Some(d);
     }
 }

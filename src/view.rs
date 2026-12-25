@@ -1607,6 +1607,34 @@ pub mod tests {
         assert_eq!(app.open, open);
     }
 
+    /// After "Cancel" one sees again where one is.
+    #[test]
+    fn the_keyboard_comes_back_from_a_question() {
+        use egui::{Key, Modifiers};
+        let ctx = egui::Context::default();
+        let mut app = small(&ctx, "gibt es nicht");
+        let size = vec2(1280.0, 820.0);
+        let hit = |app: &mut App, key, modifiers| {
+            run(app, &ctx, size, press(key, modifiers));
+            run(app, &ctx, size, Vec::new());
+            run(app, &ctx, size, Vec::new());
+        };
+        let on_row = || ctx.memory(|m| m.focused()).is_some_and(|f| row_focus(&ctx) == Some(f));
+        for _ in 0..60 {
+            if !on_row() {
+                hit(&mut app, Key::Tab, Modifiers::NONE);
+            }
+        }
+        hit(&mut app, Key::ArrowDown, Modifiers::NONE);
+        // Enter is on "Cancel" when deleting for good
+        for no in [Key::Escape, Key::Enter] {
+            hit(&mut app, Key::Delete, Modifiers::SHIFT);
+            assert!(app.dialog.is_some() && !on_row(), "{no:?}");
+            hit(&mut app, no, Modifiers::NONE);
+            assert!(app.dialog.is_none() && on_row() && app.cur == 1 && app.job.is_none(), "{no:?}");
+        }
+    }
+
     /// A screen reader says what the columns, the lock and the sign for the order show.
     #[test]
     fn everything_has_a_name() {

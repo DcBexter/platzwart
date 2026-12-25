@@ -164,6 +164,8 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// a dialog that has just appeared takes the keyboard
     pub fresh_dialog: bool,
+    /// what had the keyboard before, and gets it back
+    pub before_dialog: Option<egui::Id>,
     pub update: rust_bausteine::update::Updater,
     pub note: String,
     export: Option<mpsc::Receiver<Result<PathBuf, String>>>,
@@ -250,6 +252,7 @@ impl App {
             job: None,
             dialog: None,
             fresh_dialog: false,
+            before_dialog: None,
             update: rust_bausteine::update::Updater::new(update::WINDOW),
             note: String::new(),
             export: None,
