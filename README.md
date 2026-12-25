@@ -41,7 +41,7 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 
 ## So geht’s
 
-1. Laufwerk oder Ordner wählen. Bei ganzen NTFS-Laufwerken fragt Windows nach Administratorrechten: Damit findet das Programm auch, was in gesperrten Ordnern liegt.
+1. Laufwerk oder Ordner wählen. Das geht auch mit einem Rechtsklick im Explorer: **Speicherplatz mit Platzwart anzeigen**, in Windows 11 unter „Weitere Optionen anzeigen“. Bei ganzen NTFS-Laufwerken fragt Windows nach Administratorrechten: Damit findet das Programm auch, was in gesperrten Ordnern liegt.
 2. In der Liste oder auf der Kachelkarte nachsehen, was viel Platz belegt. Jede Kachel ist eine Datei, ihre Größe der belegte Platz, ihre Farbe der Dateityp.
 3. Was Sie nicht mehr brauchen, anklicken und mit **Papierkorb** (Entf) oder **Löschen** (Umschalt+Entf) entfernen. Das lässt sich unten im Fenster abbrechen, was schon gelöscht ist, bleibt gelöscht.
 4. Doch noch gebraucht? **Rückgängig** (Strg+Z) holt zurück, was zuletzt in den Papierkorb kam, auch mehrmals hintereinander. Nach dem Beenden des Programms geht das nur noch im Papierkorb selbst.
