@@ -61,8 +61,9 @@ enum Asked {
     Version,
 }
 
-fn parse(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
-    let mut out = Args { path: None, list: false, show: Show::Folders, most: 20 };
+/// `only_list`: there is no terminal to show the view in.
+fn parse(args: impl IntoIterator<Item = String>, only_list: bool) -> Result<Asked, String> {
+    let mut out = Args { path: None, list: only_list, show: Show::Folders, most: 20 };
     let mut args = args.into_iter().peekable();
     if args.next_if(|a| a == "update").is_some() {
         // a folder of this name is `./update`
@@ -88,6 +89,13 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             _ => out.path = Some(a),
         }
     }
+    if out.list && out.path.is_none() && out.show != Show::Folders {
+        return Err(t(
+            "Für eine Liste mit -f oder -d fehlt das Laufwerk oder der Ordner.",
+            "A list with -f or -d needs a drive or folder.",
+        )
+        .into());
+    }
     Ok(Asked::Run(out))
 }
 
@@ -106,6 +114,7 @@ Aufruf: platzwart-cli [Optionen] [Laufwerk oder Ordner]
   -V, --version     Version
 
 Ohne Laufwerk oder Ordner erscheinen die Laufwerke zur Auswahl.
+Eine Liste mit -f oder -d braucht eins davon.
 Wird die Ausgabe umgeleitet, kommt immer die Liste.
 Die Taste ? zeigt in der Ansicht alle Tasten und schaltet die Suche nach Updates ab,\nPLATZWART_NO_UPDATE_CHECK=1 ebenso.",
         "Shows which files and folders take up the most space.
@@ -121,6 +130,7 @@ Usage: platzwart-cli [options] [drive or folder]
   -V, --version     version
 
 Without a drive or folder you choose from the drives.
+A list with -f or -d needs one of them.
 When the output is redirected, it is always the list.
 In the view the key ? shows all keys and switches off looking for updates,\nso does PLATZWART_NO_UPDATE_CHECK=1.",
     )
@@ -490,7 +500,7 @@ fn run(mut args: Args, window: &Settings) -> Result<(), String> {
     }
     let person = io::stdout().is_terminal() && io::stderr().is_terminal();
     let mut news = if person { News::look(window) } else { News::default() };
-    if args.list || !io::stdout().is_terminal() || !io::stdin().is_terminal() {
+    if args.list {
         list(args, window)?;
         // the list is there already, and this happens every six hours at most
         news.wait(Duration::from_secs(2));
@@ -514,7 +524,8 @@ fn main() {
         "en" => false,
         _ => sys::german(),
     });
-    let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()));
+    let only_list = !io::stdout().is_terminal() || !io::stdin().is_terminal();
+    let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()), only_list);
     // an update asks the new version for this; until it has answered, the one before is still needed
     if asked != Ok(Asked::Version) {
         rust_bausteine::update::clean_up(&PROGRAM);
@@ -541,23 +552,28 @@ mod tests {
 
     #[test]
     fn arguments() {
-        let ask = |s: &str| parse(s.split_whitespace().map(str::to_string));
+        let ask = |s: &str| parse(s.split_whitespace().map(str::to_string), false);
         let args = |path: Option<&str>, list, show, most| {
             Ok(Asked::Run(Args { path: path.map(str::to_string), list, show, most }))
         };
         assert_eq!(ask(""), args(None, false, Show::Folders, 20));
         assert_eq!(ask("-l D: --files -n 5"), args(Some("D:"), true, Show::Files, 5));
-        assert_eq!(ask("-lf"), args(None, true, Show::Files, 20));
+        assert_eq!(ask("-lf x"), args(Some("x"), true, Show::Files, 20));
         assert_eq!(
-            (ask("-ld"), ask("-d x")),
-            (args(None, true, Show::Dups, 20), args(Some("x"), false, Show::Dups, 20))
+            (ask("-ld x"), ask("-d x")),
+            (args(Some("x"), true, Show::Dups, 20), args(Some("x"), false, Show::Dups, 20))
         );
+        // in the view the drive is chosen first
+        assert_eq!((ask("-d"), ask("-l")), (args(None, false, Show::Dups, 20), args(None, true, Show::Folders, 20)));
         assert_eq!((ask("x --help"), ask("-V")), (Ok(Asked::Help), Ok(Asked::Version)));
         assert_eq!(
             (ask("update"), ask("./update -l")),
             (Ok(Asked::Update), args(Some("./update"), true, Show::Folders, 20))
         );
-        for wrong in ["update x", "-n", "-n 0", "-n x", "--weg", "a b"] {
+        let piped = |s: &str| parse(s.split_whitespace().map(str::to_string), true);
+        assert_eq!((piped(""), piped("-d x")), (ask("-l"), ask("-ld x")));
+        assert!(piped("-d").is_err() && piped("-f -n 3").is_err());
+        for wrong in ["update x", "-n", "-n 0", "-n x", "--weg", "a b", "-lf", "-ld", "-d -l"] {
             assert!(ask(wrong).is_err(), "{wrong}");
         }
     }
