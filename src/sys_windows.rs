@@ -1,6 +1,7 @@
 //! What Windows does for the program: list the drives, ask for administrator rights, show files.
 
 use crate::scan::Drive;
+use crate::text::t;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
@@ -175,6 +176,10 @@ pub fn is_admin() -> bool {
 
 /// Starts this program once more with administrator rights; Windows asks the person first. False when they said no.
 pub fn start_as_admin(path: Option<&str>) -> bool {
+    // what comes after a quote would be an argument of its own
+    if path.is_some_and(|p| p.contains('"')) {
+        return false;
+    }
     let Ok(exe) = std::env::current_exe() else { return false };
     let args = path.map(|p| format!("--scan {}", quoted(p))).unwrap_or_default();
     // SAFETY: all texts end with 0
@@ -198,20 +203,28 @@ fn quoted(path: &str) -> String {
     format!("\"{path}{}\"", "\\".repeat(end))
 }
 
-fn explorer(arg: String) -> std::io::Result<()> {
+fn explorer(before: &str, path: &Path) -> std::io::Result<()> {
+    let path = path.display().to_string();
+    // Windows allows no quotes in names, but another system may have written one to the drive. It would end the argument.
+    if path.contains('"') {
+        return Err(std::io::Error::other(t(
+            "Mit einem Anführungszeichen im Namen geht das unter Windows nicht.",
+            "Windows cannot do this with a quotation mark in the name.",
+        )));
+    }
     // with its whole path, or one beside the program would come first
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    Command::new(Path::new(&windows).join("explorer.exe")).raw_arg(arg).spawn().map(drop)
+    Command::new(Path::new(&windows).join("explorer.exe")).raw_arg(format!("{before}\"{path}\"")).spawn().map(drop)
 }
 
 /// Shows an entry in its folder.
 pub fn show(path: &Path) -> std::io::Result<()> {
-    explorer(format!("/select,\"{}\"", path.display()))
+    explorer("/select,", path)
 }
 
 /// Opens an entry by way of the desktop: what it starts does not inherit administrator rights.
 pub fn open(path: &Path) -> std::io::Result<()> {
-    explorer(format!("\"{}\"", path.display()))
+    explorer("", path)
 }
 
 pub fn properties(path: &Path) {
@@ -262,5 +275,6 @@ mod tests {
     #[test]
     fn paths_stay_one_argument() {
         assert_eq!((quoted("C:\\"), quoted("D:\\a b")), ("\"C:\\\\\"".into(), "\"D:\\a b\"".into()));
+        assert!([show, open].iter().all(|f| f(Path::new("D:\\a\" /b")).is_err()));
     }
 }
