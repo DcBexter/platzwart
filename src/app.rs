@@ -5,7 +5,7 @@ use crate::scan::{self, Drive, Way};
 use crate::settings::{self, Settings};
 use crate::sys;
 use crate::text::reason;
-use crate::tree::{DENIED, DIR, GONE, JUNCTION, NONE, Tree};
+use crate::tree::{DENIED, DIR, GONE, JUNCTION, NONE, Taken, Tree};
 use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
 use eframe::egui::{self, Color32, Key, Modifiers};
@@ -61,7 +61,9 @@ pub enum Act {
     FindDups(u32),
     StopDups,
     StopDelete,
-    MarkSpare,
+    /// bring back what went to the recycle bin last
+    Undo,
+    Mark(dups::Mark),
     LookForUpdate,
     Versions,
     WhatsNew,
@@ -121,6 +123,17 @@ pub struct Tiles {
     pub stale: bool,
 }
 
+/// What went to the recycle bin at one time.
+struct Binned {
+    entries: Vec<(u32, PathBuf)>,
+    taken: Taken,
+    /// everything was read again since, so the numbers mean nothing any more
+    old: bool,
+}
+
+/// For each entry why it did not come back, if so.
+type Restored = Vec<Result<(), String>>;
+
 pub struct Shot {
     pub file: PathBuf,
     pub frames: u32,
@@ -165,7 +178,13 @@ pub struct App {
     pub dups_in: u32,
     /// the folder in which those that are shown were found
     pub dups_of: u32,
+    /// the folders to choose from, while the menu for it is open
+    pub spare: Option<Vec<dups::Spare>>,
     pub job: Option<clean::Job>,
+    /// the last one at the end
+    binned: Vec<Binned>,
+    /// what is being brought back
+    back: Option<(mpsc::Receiver<Restored>, Binned)>,
     pub dialog: Option<Dialog>,
     /// the dialog has taken the keyboard from a row of the list, and gives it back
     pub from_row: bool,
@@ -253,7 +272,10 @@ impl App {
             dups: None,
             dups_in: 0,
             dups_of: 0,
+            spare: None,
             job: None,
+            binned: Vec::new(),
+            back: None,
             dialog: None,
             from_row: false,
             update: rust_bausteine::update::Updater::new(update::WINDOW),
@@ -354,7 +376,20 @@ impl App {
 
     /// Whether the program works on something the person should not disturb.
     pub fn busy(&self) -> bool {
-        self.scan.is_some() || self.job.is_some()
+        self.scan.is_some() || self.changes_files()
+    }
+
+    /// Whether something is being deleted or brought back. It belongs to this tree, which must stay until then.
+    pub fn changes_files(&self) -> bool {
+        self.job.is_some() || self.back.is_some()
+    }
+
+    pub fn brings_back(&self) -> bool {
+        self.back.is_some()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.busy() && !self.binned.is_empty()
     }
 
     // ---- reading
@@ -404,6 +439,9 @@ impl App {
 
     fn forget(&mut self) {
         self.stop_dups();
+        for b in &mut self.binned {
+            (b.old, b.taken) = (true, Taken::default());
+        }
         (self.tree, self.space, self.space_rx) = (None, None, None);
         self.sel.clear();
         self.open.clear();
@@ -664,6 +702,7 @@ impl App {
         let (below, above): (Vec<u32>, Vec<u32>) =
             (below.into_iter().filter(stays).collect(), rows.into_iter().rev().filter(stays).collect());
         let (mut gone, mut freed, mut bad, mut again) = (Vec::new(), 0, Vec::new(), Vec::new());
+        let entries: Vec<_> = done.iter().filter(|d| d.gone).map(|d| (d.id, d.path.clone())).collect();
         let denied = done.iter().any(|d| d.denied);
         for d in done {
             if d.gone {
@@ -673,6 +712,9 @@ impl App {
                 bad.push(format!("{}: {}", d.path.display(), d.error.unwrap_or_default()));
                 again.extend(Some(d.id).filter(|&id| !d.whole && tree.node(id).is_dir()));
             }
+        }
+        if !for_good && !gone.is_empty() {
+            self.binned.push(Binned { entries, taken: tree.taken(&gone), old: false });
         }
         if gone.contains(&tree.root) {
             // nothing is left to show
@@ -715,6 +757,65 @@ impl App {
                 bad: true,
             });
         }
+    }
+
+    fn undo(&mut self, ctx: &egui::Context) {
+        if self.tree.is_none() || !self.can_undo() {
+            return;
+        }
+        let Some(last) = self.binned.pop() else { return };
+        let paths: Vec<PathBuf> = last.entries.iter().map(|e| e.1.clone()).collect();
+        self.note.clear();
+        self.back = Some((background(ctx, move || clean::restore(&paths)), last));
+    }
+
+    fn restored(&mut self, ctx: &egui::Context, last: Binned, done: Restored) {
+        let Some(tree) = &mut self.tree else { return };
+        let (mut back, mut bad) = (Vec::new(), Vec::new());
+        for ((id, path), r) in last.entries.into_iter().zip(done) {
+            match r {
+                Ok(()) => back.push((id, path)),
+                Err(why) => bad.push(format!("{}: {why}", path.display())),
+            }
+        }
+        let ids: HashSet<u32> = back.iter().map(|b| b.0).collect();
+        let again = if !last.old {
+            Arc::make_mut(tree).bring_back(&last.taken, &ids)
+        } else if back.iter().any(|b| b.1.starts_with(&tree.path)) {
+            vec![tree.root]
+        } else {
+            Vec::new()
+        };
+        self.changed(ctx);
+        if !last.old {
+            self.choose_again(&ids);
+        }
+        if let Some((_, path)) = back.first() {
+            self.note = if back.len() == 1 {
+                let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                format!("{} {}", name, t("ist wieder da.", "is back."))
+            } else {
+                format!("{} {}", look::count(back.len() as u64), t("Einträge sind wieder da.", "entries are back."))
+            };
+        }
+        self.read_again(ctx, again);
+        if !bad.is_empty() {
+            let title = t("Nicht alles ließ sich zurückholen", "Not everything could be brought back").into();
+            self.dialog(Dialog::Text { title, lines: bad, bad: true });
+        }
+    }
+
+    /// Chooses what came back, so that one sees where it is.
+    fn choose_again(&mut self, ids: &HashSet<u32>) {
+        let Some(tree) = &self.tree else { return };
+        self.sel = ids.iter().copied().filter(|&i| !tree.node(i).is(GONE)).collect();
+        for a in self.sel.iter().flat_map(|&i| tree.above(i)) {
+            self.open.insert(a);
+        }
+        self.rows_stale = true;
+        self.cur = self.sel.first().copied().unwrap_or(self.cur);
+        (self.anchor, self.scroll_to_cur) = (self.cur, true);
+        self.aim();
     }
 
     // ---- updates
@@ -762,6 +863,11 @@ impl App {
             && let Some(j) = self.job.take()
         {
             self.deleted(ctx, done, j.for_good);
+        }
+        if let Some(done) = self.back.as_ref().and_then(|b| b.0.try_recv().ok())
+            && let Some((_, last)) = self.back.take()
+        {
+            self.restored(ctx, last, done);
         }
         if let Some((g, within)) = self.dups.as_ref().and_then(|d| Some((d.rx.try_recv().ok()?, d.within))) {
             (self.dups, self.dups_of) = (None, within);
@@ -815,6 +921,9 @@ impl App {
             self.acts.push(Act::Delete { for_good: true });
         } else if hit(ctx, Modifiers::NONE, Key::Delete) {
             self.acts.push(Act::Delete { for_good: false });
+        }
+        if hit(ctx, Modifiers::COMMAND, Key::Z) {
+            self.acts.push(Act::Undo);
         }
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
             self.acts.push(Act::CopyPath);
@@ -906,7 +1015,7 @@ impl App {
     fn one(&mut self, ctx: &egui::Context, a: Act) {
         match a {
             // what is being deleted belongs to this tree, and a new start would break it off in the middle
-            Act::Scan(_) | Act::PickFolder | Act::Home | Act::Admin if self.job.is_some() => {}
+            Act::Scan(_) | Act::PickFolder | Act::Home | Act::Admin if self.changes_files() => {}
             Act::Scan(p) => self.begin(ctx, p),
             Act::PickFolder => {
                 if let Some(p) =
@@ -968,7 +1077,8 @@ impl App {
                     j.stop.store(true, Relaxed);
                 }
             }
-            Act::MarkSpare => self.mark_spare(),
+            Act::Undo => self.undo(ctx),
+            Act::Mark(how) => self.mark(how),
             Act::LookForUpdate => self.update.look(ctx),
             Act::Versions => self.update.list_versions(ctx),
             Act::WhatsNew => self.update.whats_new(ctx),
@@ -1026,12 +1136,12 @@ impl App {
         self.save();
     }
 
-    /// Of each group all but the newest file.
-    fn mark_spare(&mut self) {
+    /// Of each group of duplicates these files.
+    fn mark(&mut self, how: dups::Mark) {
         let Some(tree) = &self.tree else { return };
         self.sel.clear();
         for g in tree.groups.iter().flatten() {
-            self.sel.extend(g.all_but_newest(tree));
+            self.sel.extend(g.marked(tree, how));
         }
         self.cur = self.sel.first().copied().unwrap_or(NONE);
         self.anchor = self.cur;
@@ -1299,6 +1409,73 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// From the recycle bin into the list of the duplicates, the last deletion first, whatever was read in between.
+    #[test]
+    fn what_went_to_the_bin_can_be_brought_back() {
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("platzwart-zurueck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (folder, file) in [("eins", "a.txt"), ("zwei", "b.txt"), (".", "c.txt")] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            std::fs::write(dir.join(folder).join(file), "gleich").unwrap();
+        }
+        let mut app = with_copies(&ctx);
+        app.tree = Some(Arc::new(scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap().0));
+        app.tab = Tab::Dups;
+        search(&mut app, &ctx, 1);
+        settle(&mut app, &ctx);
+        let state = |app: &App| {
+            let tree = app.tree.as_ref().unwrap();
+            (format!("{:?}", tree.groups), tree.node(0).files, tree.node(0).alloc, tree.node(0).dirs)
+        };
+        let recycle = |app: &mut App, name: &str| {
+            app.delete(&ctx, vec![id(app, name)], false);
+            settle(app, &ctx);
+            assert!(app.dialog.is_none() && app.can_undo(), "{name}");
+        };
+        let undo = |app: &mut App| {
+            app.one(&ctx, Act::Undo);
+            settle(app, &ctx);
+            assert!(app.dialog.is_none(), "{}", app.note);
+        };
+        let whole = state(&app);
+        assert!(!app.can_undo());
+        // a file, then the folder of another
+        recycle(&mut app, "a.txt");
+        let one = state(&app);
+        recycle(&mut app, "zwei");
+        assert!(app.tree.as_ref().unwrap().groups.as_ref().unwrap().is_empty());
+        undo(&mut app);
+        assert!(state(&app) == one && dir.join("zwei").join("b.txt").exists());
+        undo(&mut app);
+        assert!(state(&app) == whole && dir.join("eins").join("a.txt").exists() && !app.can_undo());
+        assert_eq!((app.sel.clone(), &*app.note), ([id(&app, "a.txt")].into(), "a.txt ist wieder da."));
+        // the folder was read again, then everything
+        recycle(&mut app, "a.txt");
+        read(&mut app, &ctx, "eins");
+        settle(&mut app, &ctx);
+        undo(&mut app);
+        assert_eq!(state(&app).1, 3);
+        recycle(&mut app, "c.txt");
+        app.one(&ctx, Act::Rescan);
+        settle(&mut app, &ctx);
+        assert_eq!(state(&app).1, 2);
+        undo(&mut app);
+        assert!(state(&app).1 == 3 && dir.join("c.txt").exists());
+        // for good is for good, and what is not in the recycle bin any more is said
+        delete(&mut app, &ctx, &["c.txt"]);
+        settle(&mut app, &ctx);
+        assert!(!app.can_undo());
+        let gone = (id(&app, "b.txt"), dir.join("nie da gewesen"));
+        app.binned.push(Binned { entries: vec![gone], taken: Taken::default(), old: false });
+        app.one(&ctx, Act::Undo);
+        settle(&mut app, &ctx);
+        assert!(
+            matches!(&app.dialog, Some(Dialog::Text { lines, bad: true, .. }) if lines[0].contains("nicht mehr im Papierkorb"))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn what_comes_too_late_or_finds_no_room() {
         let ctx = egui::Context::default();
@@ -1432,7 +1609,7 @@ mod tests {
         app.tab = Tab::Dups;
         app.acts.push(Act::FindDups(0));
         until(&mut app, &|a| a.tree.as_ref().unwrap().groups.as_ref().is_some_and(|g| g.len() == 1));
-        app.acts.push(Act::MarkSpare);
+        app.acts.push(Act::Mark(dups::Mark::ButNewest));
         frame(&mut app, vec![]);
         assert_eq!(app.sel.len(), 1);
         // while something is being deleted, its tree stays
