@@ -174,7 +174,9 @@ mod tests {
         let nowhere = std::env::temp_dir().join(format!("platzwart-nichts-{}", std::process::id()));
         let mut tree = Tree::build(part, 0, nowhere.display().to_string());
         tree.groups = Some(vec![crate::dups::Group { size: 5, ids: vec![2, 3] }]);
-        app.tree = Some(Arc::new(tree));
+        // deleting may be done before the test goes on, and then its files are gone from the tree
+        let whole = Arc::new(tree);
+        app.tree = Some(whole.clone());
         let size = egui::vec2(720.0, 460.0);
         let mut ask = |sel: &[u32], ask_bin, never, key| {
             (app.set.ask_bin, app.sel) = (ask_bin, sel.iter().copied().collect());
@@ -201,6 +203,7 @@ mod tests {
         assert_eq!(ask(&[1, 4], false, true, egui::Key::Escape), (None, false, true));
 
         // the search ends behind the question: the first yes did not know
+        app.tree = Some(whole);
         Arc::make_mut(app.tree.as_mut().unwrap()).groups = None;
         app.set.ask_bin = true;
         app.sel = [2, 3].into();
