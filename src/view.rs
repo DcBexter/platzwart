@@ -21,6 +21,8 @@ use std::sync::atomic::Ordering::Relaxed;
 const ROW: f32 = 24.0;
 /// Folders are yellow everywhere.
 const FOLDER_COLOR: Color32 = Color32::from_rgb(232, 176, 60); // look: one of the colours in the list, like those of the types
+/// Width of all tools side by side, in the language that takes more.
+const TOOLS: f32 = 880.0;
 /// Width of the sign that opens a folder.
 const ARROW: f32 = 18.0;
 
@@ -69,7 +71,7 @@ impl App {
             let p = egui::Panel::bottom("map")
                 .resizable(true)
                 .default_size(high * 0.44)
-                .size_range(90.0..=(high - 150.0).max(91.0));
+                .size_range(90.0..=(high - 190.0).max(91.0));
             p.frame(bar_frame(ui, step::S, step::XS)).show(ui, |ui| self.map(ui, &tree));
         }
         if self.set.types {
@@ -253,15 +255,18 @@ impl App {
 
     fn tools(&mut self, ui: &mut Ui) {
         let p = pal(ui);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = step::XS;
+        // in a narrow window they stand closer together; were that not enough, the last ones in a second row
+        ui.horizontal_wrapped(|ui| {
+            let tight = ui.available_width() < TOOLS;
+            // look: half a step is the least that keeps the words apart
+            ui.spacing_mut().item_spacing = vec2(if tight { step::XS / 2.0 } else { step::XS }, 0.0);
             let free = !self.busy();
             let any = free && !self.sel.is_empty();
             let idle = self.job.is_none();
             let one = free && self.cur != NONE;
             let acts = &mut self.acts;
             let mut b = |ui: &mut Ui, sign, text, tip: &str, on, color, act: Act| {
-                if tool(ui, sign, text, tip, on, color) {
+                if tool(ui, sign, text, tip, on, color, tight) {
                     acts.push(act);
                 }
             };
@@ -280,7 +285,7 @@ impl App {
             } else {
                 b(ui, icon::ARROW_CLOCKWISE, t("Neu einlesen", "Read again"), "F5", free, normal, Act::Rescan);
             }
-            divider(ui);
+            divider(ui, tight);
             b(
                 ui,
                 icon::TRASH,
@@ -299,7 +304,7 @@ impl App {
                 p.danger,
                 Act::Delete { for_good: true },
             );
-            divider(ui);
+            divider(ui, tight);
             b(ui, icon::ARROW_SQUARE_OUT, t("Öffnen", "Open"), "", one, normal, Act::Open);
             let name = if cfg!(windows) { "Explorer" } else { t("Ordner", "Folder") };
             b(ui, icon::FOLDER_OPEN, name, show_name(), one, normal, Act::Show);
@@ -313,7 +318,7 @@ impl App {
                 Act::CopyPath,
             );
             b(ui, icon::INFO, t("Eigenschaften", "Properties"), "Alt+Enter", one, normal, Act::Properties);
-            divider(ui);
+            divider(ui, tight);
             b(
                 ui,
                 icon::MAGNIFYING_GLASS_PLUS,
@@ -333,7 +338,7 @@ impl App {
                 normal,
                 Act::ZoomOut,
             );
-            divider(ui);
+            divider(ui, tight);
             b(ui, icon::MAGNIFYING_GLASS, t("Suchen", "Search"), t("Strg+F", "Ctrl+F"), true, normal, Act::Search);
         });
     }
@@ -342,18 +347,56 @@ impl App {
         let (Some(tree), p) = (self.tree.clone(), pal(ui)) else { return };
         let root = tree.node(tree.root);
         let whole = crate::scan::is_drive(&tree.path);
+        let space = self.space.filter(|_| whole).map(|(total, free)| (total, free, total - free.min(total)));
+        let figures = match space {
+            Some((total, free, used)) => {
+                let (of, left) = (t("von", "of"), t("frei", "free"));
+                format!("{} {of} {} · {} {left}", bytes(used), bytes(total), bytes(free))
+            }
+            None => format!("{} · {}", bytes(root.alloc), files(root.files as u64)),
+        };
+        let unread = self.unread(root.alloc);
+        let name = self.drives.iter().find(|d| whole && d.path == tree.path);
+        let name = title(name.map_or(tree.path.clone(), drive_name), 15.0);
+        let took = decimal(self.took.as_secs_f64(), 1);
+        let took =
+            format!("{} {} {took} s", count(root.files as u64 + root.dirs as u64), t("Einträge in", "entries in"));
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(if whole { icon::HARD_DRIVE } else { icon::FOLDER }).font(icons(16.0)).color(p.accent),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let all = root.files as u64 + root.dirs as u64;
-                let text = format!(
-                    "{} {} {} s",
-                    count(all),
-                    t("Einträge in", "entries in"),
-                    decimal(self.took.as_secs_f64(), 1)
+            let gap = ui.spacing().item_spacing.x;
+            let beside = |text: &str| width(ui, text) + gap;
+            let mut rest = beside(&figures) + unread.as_deref().map_or(0.0, beside);
+            let (bar, most) = if space.is_some() { (80.0 + gap, 0.4) } else { (0.0, 1.0) };
+            // how long it took matters least: it is missing where the others need the room
+            let least = width(ui, name.clone()).min(120.0) + gap + bar;
+            let timed = ui.available_width() - rest - beside(&took) >= least;
+            rest += if timed { beside(&took) } else { 0.0 };
+            let room = ui.available_width() - rest - bar - gap;
+            cut(ui, room.min(ui.available_width() * most), |ui| ui.label(name));
+            if let Some((total, _, used)) = space {
+                let left = ui.available_width();
+                usage_bar(
+                    ui,
+                    vec2((left * 0.28).min(left - rest).clamp(80.0, 320.0), 10.0),
+                    used as f32 / total.max(1) as f32,
                 );
+            }
+            ui.label(figures);
+            if let Some(text) = unread {
+                let text = RichText::new(text).color(p.warn);
+                if !sys::CAN_ELEVATE || self.admin {
+                    ui.label(text);
+                } else if ui
+                    .link(text)
+                    .on_hover_text(t("Als Administrator neu einlesen", "Read again as administrator"))
+                    .clicked()
+                {
+                    self.acts.push(Act::Admin);
+                }
+            }
+            if timed {
                 let how = match self.way {
                     Way::Table => t(
                         "Direkt aus der Dateitabelle des Laufwerks gelesen",
@@ -361,45 +404,20 @@ impl App {
                     ),
                     Way::Folders => t("Ordner für Ordner gelesen", "Read folder by folder"),
                 };
-                ui.label(RichText::new(text).color(p.weak)).on_hover_text(how);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let name = self.drives.iter().find(|d| whole && d.path == tree.path);
-                    let name = title(name.map_or(tree.path.clone(), drive_name), 15.0);
-                    let room = ui.available_width() - ui.spacing().item_spacing.x;
-                    if let Some((total, free)) = self.space.filter(|_| whole) {
-                        cut(ui, room * 0.4, |ui| ui.label(name));
-                        self.usage(ui, total, free, root.alloc);
-                    } else {
-                        let figures = format!("{} · {}", bytes(root.alloc), files(root.files as u64));
-                        cut(ui, room - width(ui, &figures), |ui| ui.label(name));
-                        ui.label(figures);
-                    }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(took).color(p.weak)).on_hover_text(how);
                 });
-            });
+            }
         });
     }
 
-    /// How full the drive is; `found` is what the scan has seen of it.
-    fn usage(&mut self, ui: &mut Ui, total: u64, free: u64, found: u64) {
-        let used = total - free.min(total);
-        usage_bar(ui, vec2((ui.available_width() * 0.28).clamp(80.0, 320.0), 10.0), used as f32 / total.max(1) as f32);
-        let text =
-            format!("{} {} {} · {} {}", bytes(used), t("von", "of"), bytes(total), bytes(free), t("frei", "free"));
-        ui.label(text);
-        // what a scan without rights cannot see
-        let lost = used.saturating_sub(found);
-        if self.way == Way::Folders && !self.admin && lost > total / 100 {
-            let text = format!("{} {}", bytes(lost), t("nicht lesbar", "not readable"));
-            if !sys::CAN_ELEVATE {
-                ui.label(RichText::new(text).color(pal(ui).warn));
-            } else if ui
-                .link(RichText::new(text).color(pal(ui).warn))
-                .on_hover_text(t("Als Administrator neu einlesen", "Read again as administrator"))
-                .clicked()
-            {
-                self.acts.push(Act::Admin);
-            }
-        }
+    /// What a scan without rights cannot see; `found` is what it has seen of the drive.
+    fn unread(&self, found: u64) -> Option<String> {
+        let whole = self.tree.as_ref().is_some_and(|t| crate::scan::is_drive(&t.path));
+        let (total, free) = self.space.filter(|_| whole)?;
+        let lost = (total - free.min(total)).saturating_sub(found);
+        (self.way == Way::Folders && !self.admin && lost > total / 100)
+            .then(|| format!("{} {}", bytes(lost), t("nicht lesbar", "not readable")))
     }
 
     fn status(&mut self, ui: &mut Ui) {
@@ -566,15 +584,15 @@ impl App {
                 self.acts.push(Act::MarkSpare);
             }
             let spare = g.iter().map(|g| g.spare()).sum();
-            ui.label(
-                RichText::new(format!("{} {}", bytes(spare), t("lassen sich sparen", "can be saved"))).color(p.weak),
-            );
+            let text = format!("{} {}", bytes(spare), t("lassen sich sparen", "can be saved"));
+            // beside the button or cut, but not in a line of its own
+            cut(ui, ui.available_size_before_wrap().x, |ui| ui.label(RichText::new(text).color(p.weak)));
         }
     }
 
     fn dup_list(&mut self, ui: &mut Ui, tree: &Arc<Tree>) {
         let p = pal(ui);
-        ui.horizontal(|ui| self.dup_bar(ui));
+        ui.horizontal_wrapped(|ui| self.dup_bar(ui));
         let Some(groups) = &self.groups else {
             ui.add_space(step::L);
             ui.label(
@@ -945,7 +963,7 @@ fn tab_button(ui: &mut Ui, name: &str, on: bool) -> bool {
 }
 
 /// A button of the tool bar: a sign with a word below it.
-fn tool(ui: &mut Ui, sign: &str, name: &str, tip: &str, on: bool, color: Color32) -> bool {
+fn tool(ui: &mut Ui, sign: &str, name: &str, tip: &str, on: bool, color: Color32, tight: bool) -> bool {
     let p = pal(ui);
     let ink = ui.visuals().text_color();
     let (sense, ink, color) = if on {
@@ -954,7 +972,8 @@ fn tool(ui: &mut Ui, sign: &str, name: &str, tip: &str, on: bool, color: Color32
         (Sense::hover(), ink.gamma_multiply(0.5), color.gamma_multiply(0.4))
     };
     let g = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.0), ink);
-    let (rect, r) = ui.allocate_exact_size(vec2((g.size().x + 16.0).max(62.0), 50.0), sense);
+    let wide = if tight { g.size().x + 6.0 } else { (g.size().x + 16.0).max(62.0) };
+    let (rect, r) = ui.allocate_exact_size(vec2(wide, 50.0), sense);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
     if on && (r.hovered() || r.has_focus()) {
         let edge = if r.has_focus() { Stroke::new(1.0, p.accent) } else { Stroke::NONE };
@@ -972,8 +991,8 @@ fn tool(ui: &mut Ui, sign: &str, name: &str, tip: &str, on: bool, color: Color32
     r.clicked()
 }
 
-fn divider(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(9.0, 50.0), Sense::hover());
+fn divider(ui: &mut Ui, tight: bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(if tight { 5.0 } else { 9.0 }, 50.0), Sense::hover());
     ui.painter().vline(r.center().x, r.shrink2(vec2(0.0, 7.0)).y_range(), Stroke::new(1.0, pal(ui).line));
 }
 
@@ -1312,6 +1331,91 @@ pub mod tests {
             _ => None,
         };
         out.shapes.iter().filter_map(text).collect()
+    }
+
+    /// A window with a small tree: a folder with a file, a second copy of it, a locked folder, a junction.
+    fn small(ctx: &egui::Context, path: &str) -> App {
+        use crate::tree::{DIR, Node, Part, tests::w};
+        rust_bausteine::look::set_up(ctx, rust_bausteine::look::Density::Normal);
+        let mut app = App::new(ctx, None, Some("x".into()), None);
+        let dir = Node { flags: DIR, ..Default::default() };
+        let file = Node { size: 40 << 30, alloc: 40 << 30, ..Default::default() };
+        let mut part = Part::default();
+        part.nodes.push(dir);
+        for (name, node) in [
+            ("Ordner", dir),
+            ("eins.bin", Node { parent: 1, ..file }),
+            ("zwei.bin", file),
+            ("gesperrt", Node { flags: DIR | DENIED, ..dir }),
+            ("Verweis", Node { flags: DIR | JUNCTION, ..dir }),
+        ] {
+            part.add(&w(name), node);
+        }
+        app.colors = vec![Color32::default()];
+        app.types = vec![0];
+        app.open.insert(0);
+        app.groups = Some(vec![crate::dups::Group { size: 40 << 30, ids: vec![2, 3] }]);
+        app.tree = Some(Arc::new(Tree::build(part, 0, path.into())));
+        app
+    }
+
+    /// At the least width a window can have.
+    #[test]
+    fn nothing_is_cut_off_in_a_narrow_window() {
+        let size = vec2(720.0, 460.0);
+        for english in [false, true] {
+            crate::text::ENGLISH.set(english);
+            let ctx = egui::Context::default();
+            let mut app = small(&ctx, crate::tree::tests::TOP);
+            (app.space, app.admin) = (Some((931 << 30, 100 << 30)), false);
+            app.note = t("Pfad kopiert.", "Path copied.").into();
+            let drive = app.tree.as_ref().unwrap().path.clone();
+            for tab in [Tab::Folders, Tab::Files, Tab::Dups] {
+                app.tab = tab;
+                app.files.only = Some(0);
+                for _ in 0..3 {
+                    run(&mut app, &ctx, size, Vec::new());
+                }
+                // the name of a real drive would depend on the computer
+                app.drives = vec![Drive {
+                    path: drive.clone(),
+                    label: "Ein Name mit vielen Zeichen".into(),
+                    system: "NTFS".into(),
+                    total: 931 << 30,
+                    free: 100 << 30,
+                    local: true,
+                }];
+                let out = run(&mut app, &ctx, size, Vec::new());
+                let mut heights = Vec::new();
+                for s in &out.shapes {
+                    let egui::Shape::Text(text) = &s.shape else { continue };
+                    // the search field
+                    if text.galley.text().is_empty() {
+                        continue;
+                    }
+                    let (r, clip, shown) = (text.visual_bounding_rect(), s.clip_rect, text.galley.text());
+                    assert!(
+                        r.right() <= clip.right().min(size.x) + 0.5 && r.left() >= clip.left() - 0.5,
+                        "{tab:?}, {shown}: {r:?} in {clip:?}"
+                    );
+                    if shown.contains(t("frei", "free")) || shown.contains(t("nicht lesbar", "not readable")) {
+                        heights.push(text.galley.rows.len());
+                    }
+                }
+                // something of the list stays
+                let row = |s: &&egui::epaint::ClippedShape| match &s.shape {
+                    egui::Shape::Text(t)
+                        if ["eins.bin", "Ordner"].contains(&t.galley.text()) && t.pos.x < 100.0 && t.pos.y > 200.0 =>
+                    {
+                        s.clip_rect.contains_rect(t.visual_bounding_rect())
+                    }
+                    _ => false,
+                };
+                assert!(tab == Tab::Files || out.shapes.iter().any(|s| row(&s)), "{tab:?}: no row in sight");
+                assert_eq!(heights, [1, 1], "{tab:?}: the line about the drive");
+            }
+        }
+        crate::text::ENGLISH.set(false);
     }
 
     #[test]

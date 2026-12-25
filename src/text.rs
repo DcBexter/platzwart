@@ -10,7 +10,17 @@ pub fn set_german(on: bool) {
     GERMAN.store(on || cfg!(test), Relaxed);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// for a test that looks at both languages
+    pub static ENGLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn german() -> bool {
+    #[cfg(test)]
+    if ENGLISH.get() {
+        return false;
+    }
     GERMAN.load(Relaxed)
 }
 
