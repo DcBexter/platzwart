@@ -17,18 +17,34 @@ pub fn protected(tree: &Tree) -> impl Fn(u32) -> Option<&'static str> {
     let mounts = crate::sys::mounts();
     move |id| {
         let path = tree.path_of(id);
-        if id == tree.root && path.parent().is_none() {
-            return Some(t(
-                "Ein ganzes Laufwerk lässt sich hier nicht löschen.",
-                "A whole drive cannot be deleted here.",
-            ));
-        }
-        #[cfg(not(windows))]
-        if let Some(why) = mounted_in(&path, mounts.as_deref()) {
-            return Some(why);
-        }
-        stays(tree, id, &path)
+        let real = really(tree, &path);
+        std::iter::once(path).chain(real).find_map(|path| {
+            if id == tree.root && path.parent().is_none() {
+                return Some(t(
+                    "Ein ganzes Laufwerk lässt sich hier nicht löschen.",
+                    "A whole drive cannot be deleted here.",
+                ));
+            }
+            #[cfg(not(windows))]
+            if let Some(why) = mounted_in(&path, mounts.as_deref()) {
+                return Some(why);
+            }
+            stays(tree, id, &path)
+        })
     }
+}
+
+/// The place an entry was read from, by the letter of its drive: `subst` gives letters to folders, and `C:` can also be
+/// reached over the network, as `\\localhost\c$` or with yet another letter. That of another computer counts the same.
+// ponytail: what this computer shares by other names, like `\\localhost\Users`, is not recognized; only Windows could tell
+fn really(tree: &Tree, path: &Path) -> Option<PathBuf> {
+    let real = tree.real.as_ref()?.join(path.strip_prefix(&tree.path).ok()?);
+    let text = real.to_string_lossy();
+    let Some(share) = text.strip_prefix(r"\\?\UNC\") else {
+        return Some(text.strip_prefix(r"\\?\").map_or_else(|| real.clone(), PathBuf::from));
+    };
+    let (drive, below) = share.split_once('\\')?.1.split_once('$')?;
+    (drive.len() == 1).then(|| format!(r"{drive}:\{}", below.trim_start_matches('\\')).into())
 }
 
 /// Deleting goes into everything that is mounted below. When that is not known, nothing is safe.
@@ -433,6 +449,30 @@ pub mod tests {
         for name in &names[..4] {
             assert_eq!(kept_in(&format!(r"Q:\{name}"), None, &[]), [true], "{name}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_windows_needs_stays_on_every_way_there() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        let (drive, name) = windows.split_once(":\\").unwrap();
+        let share = format!(r"\\?\UNC\localhost\{drive}$\");
+        let ways = [
+            (format!(r"{drive}:\"), None),
+            // a letter for the drive, made with `subst`
+            (r"Q:\".into(), Some(format!(r"\\?\{drive}:\"))),
+            // the drive over the network, without and with a letter
+            (format!(r"\\localhost\{drive}$"), Some(share.clone())),
+            (r"Q:\".into(), Some(share)),
+        ];
+        for (path, real) in ways {
+            assert_eq!(kept_in(&path, real.as_deref(), &[name, "Spiele"]), [true, false, true], "{path} {real:?}");
+        }
+        // a letter for a folder in it
+        assert_eq!(kept_in(r"Q:\", Some(&format!(r"\\?\{windows}")), &["System32", "Temp"]), [true, false, true]);
+        assert_eq!(kept_in(r"Q:\", Some(r"\\?\UNC\nas\daten\"), &[name, "Spiele"]), [false, false, true]);
+        // a drive in a folder of another one
+        assert_eq!(kept_in(r"Q:\Laufwerk", Some(&format!(r"\\?\{drive}:\")), &[]), [true]);
     }
 
     /// A new folder, by the name the program would read it with.
