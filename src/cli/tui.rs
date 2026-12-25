@@ -36,6 +36,8 @@ struct Ask {
     stay: usize,
     /// all that must be known before a yes stood on the screen
     seen: bool,
+    /// of so many groups of duplicates no file would be left
+    lost: usize,
 }
 
 /// The screen with the keys and about the program.
@@ -70,9 +72,8 @@ struct Tui {
     /// what happened, and perhaps on a second line the path it is about
     note: String,
     bad: bool,
-    /// the search for files with the same content, and what it found
+    /// the search for files with the same content
     search: Option<dups::Job>,
-    groups: Option<Vec<dups::Group>>,
     /// for each row its group
     group_of: Vec<usize>,
     /// the duplicates to be deleted together
@@ -166,8 +167,10 @@ impl Tui {
             self.deleted(done, j.for_good);
         }
         if let Some(g) = self.search.as_ref().and_then(|d| d.rx.try_recv().ok()) {
-            (self.search, self.groups) = (None, Some(g));
-            // something may have been deleted while the search ran
+            self.search = None;
+            if let Some(tree) = &mut self.tree {
+                Arc::make_mut(tree).found(g);
+            }
             self.changed();
         }
         if let Some(found) = self.looking.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -192,7 +195,8 @@ impl Tui {
             (Err(e), ..) => self.warn(format!("{e}\n{}", s.path)),
             (Ok((new, _)), Some(id), Some(tree)) => {
                 let done = Arc::make_mut(tree).replace(id, new);
-                self.new_tree();
+                self.marked.clear();
+                self.changed();
                 if let Err(why) = done {
                     self.warn(why);
                 }
@@ -201,7 +205,12 @@ impl Tui {
                 self.space = sys::space(&s.path).filter(|_| scan::is_drive(&s.path));
                 (self.dir, self.took, self.at, self.top) = (new.root, took, 0, 0);
                 self.tree = Some(Arc::new(new));
-                self.new_tree();
+                self.stop_search();
+                self.marked.clear();
+                self.changed();
+                if self.show == Show::Dups {
+                    self.find_dups();
+                }
                 let locked = self.drives.iter().any(|d| d.path == s.path && d.wants_admin());
                 if locked && !sys::is_admin() {
                     self.note = t(
@@ -211,17 +220,6 @@ impl Tui {
                     .into();
                 }
             }
-        }
-    }
-
-    /// The groups belong to the tree before.
-    fn new_tree(&mut self) {
-        self.stop_search();
-        self.groups = None;
-        self.marked.clear();
-        self.changed();
-        if self.show == Show::Dups {
-            self.find_dups();
         }
     }
 
@@ -263,9 +261,6 @@ impl Tui {
         while tree.node(self.dir).is(GONE) && tree.node(self.dir).parent != NONE {
             self.dir = tree.node(self.dir).parent;
         }
-        if let Some(groups) = &mut self.groups {
-            dups::without_gone(tree, groups);
-        }
         match self.show {
             Show::Folders => self.rows = tree.kids(self.dir).to_vec(),
             Show::Files => {
@@ -274,7 +269,7 @@ impl Tui {
             }
             Show::Dups => {
                 let all =
-                    self.groups.iter().flatten().enumerate().flat_map(|(at, g)| g.ids.iter().map(move |&i| (i, at)));
+                    tree.groups.iter().flatten().enumerate().flat_map(|(at, g)| g.ids.iter().map(move |&i| (i, at)));
                 (self.rows, self.group_of) = all.take(MOST_ROWS).unzip();
             }
         }
@@ -297,20 +292,15 @@ impl Tui {
     /// Shows the duplicates, and looks for them if that has not happened yet.
     fn show_dups(&mut self) {
         (self.show, self.typing, self.at, self.top) = (Show::Dups, false, 0, 0);
-        if self.groups.is_none() && self.search.is_none() {
+        if self.search.is_none() && self.tree.as_ref().is_some_and(|t| t.groups.is_none()) {
             self.find_dups();
-        } else if self.search.is_none() {
-            self.changed();
-        } else {
-            self.rows.clear();
         }
+        self.changed();
     }
 
     fn find_dups(&mut self) {
         let Some(tree) = &self.tree else { return };
         self.search = Some(dups::start(tree.clone(), self.dup_least, || {}));
-        (self.groups, self.at) = (None, 0);
-        self.rows.clear();
     }
 
     fn stop_search(&mut self) {
@@ -329,9 +319,9 @@ impl Tui {
 
     /// Marks all but the newest file of each group, or nothing if something is marked.
     fn mark_spare(&mut self) {
-        let (Some(tree), Some(groups)) = (&self.tree, &self.groups) else { return };
+        let Some(tree) = &self.tree else { return };
         if self.marked.is_empty() {
-            self.marked = groups.iter().flat_map(|g| g.all_but_newest(tree)).collect();
+            self.marked = tree.groups.iter().flatten().flat_map(|g| g.all_but_newest(tree)).collect();
         } else {
             self.marked.clear();
         }
@@ -357,11 +347,13 @@ impl Tui {
         if let Some(ask) = self.ask.take() {
             // what cannot be undone wants more than the key that opens folders
             if matches!(k.code, KeyCode::Char('j' | 'y')) || k.code == KeyCode::Enter && !ask.for_good {
-                if ask.seen {
+                // a search may have ended since: then what it says comes first, and is asked for again
+                let lost = self.tree.as_ref().map_or(0, |t| t.lost(&ask.ids));
+                if ask.seen && lost <= ask.lost {
                     self.delete(ask);
                 } else {
                     // it is still there once the terminal is larger
-                    self.ask = Some(ask);
+                    self.ask = Some(Ask { lost, ..ask });
                 }
             }
             return;
@@ -508,7 +500,7 @@ impl Tui {
         } else if self.job.is_none() {
             let from = tree.path.clone();
             self.stop_search();
-            (self.tree, self.groups) = (None, None);
+            self.tree = None;
             self.marked.clear();
             (self.at, self.top) = (self.drives.iter().position(|d| d.path == from).unwrap_or(0), 0);
             self.load_drives();
@@ -535,7 +527,7 @@ impl Tui {
         };
         let (ids, stay) = clean::may_go(tree, &ids);
         if !ids.is_empty() {
-            self.ask = Some(Ask { ids, stay: stay.len(), for_good, seen: false });
+            self.ask = Some(Ask { lost: tree.lost(&ids), ids, stay: stay.len(), for_good, seen: false });
         } else if let Some((_, why)) = stay.first() {
             self.warn(*why);
         }
@@ -543,12 +535,7 @@ impl Tui {
 
     fn delete(&mut self, ask: Ask) {
         let Some(tree) = &self.tree else { return };
-        self.job = Some(clean::start(tree, &ask.ids, self.copies(), ask.for_good, || {}));
-    }
-
-    /// They count in every list: whoever looked for them is warned of the last copy wherever it is chosen.
-    fn copies(&self) -> &[dups::Group] {
-        self.groups.as_deref().unwrap_or_default()
+        self.job = Some(clean::start(tree, &ask.ids, ask.for_good, || {}));
     }
 
     // ---- drawing
@@ -598,7 +585,7 @@ impl Tui {
             None => self.drive_rows(f, body, shown),
         }
         if let (Some(tree), Some(mut ask)) = (&self.tree, self.ask.take()) {
-            ask.seen = question(f, tree, &ask, dups::lost(tree, self.copies(), &ask.ids));
+            ask.seen = question(f, tree, &ask);
             self.ask = Some(ask);
         }
     }
@@ -753,7 +740,7 @@ impl Tui {
             let marked = count(self.marked.len() as u64);
             return format!("{marked} {} · {}", t("markiert", "marked"), bytes(sum)).yellow().bold().into();
         }
-        let spare = self.groups.iter().flatten().map(|g| g.spare()).sum();
+        let spare = self.tree.iter().flat_map(|t| &t.groups).flatten().map(|g| g.spare()).sum();
         let text = format!("   {} {}", bytes(spare), t("lassen sich sparen", "can be saved"));
         let least = format!("   {} {}", t("Dateien ab", "files from"), bytes(self.dup_least));
         Line::from(vec![t("Gleicher Inhalt", "Same content").bold(), text.into(), least.dim()])
@@ -779,7 +766,7 @@ impl Tui {
             } else {
                 "│"
             };
-            let same = group(i).filter(|_| first).and_then(|&g| self.groups.as_ref()?.get(g));
+            let same = group(i).filter(|_| first).and_then(|&g| tree.groups.as_ref()?.get(g));
             let marked = self.marked.contains(&id);
             let name = start_of(harmless(&tree.name(id)), room as usize);
             let name = if marked { name.yellow() } else { name.into() };
@@ -1047,9 +1034,8 @@ fn folded(line: &Line, width: usize) -> Vec<Line<'static>> {
     rows.into_iter().map(|row| Line::styled(row, style)).collect()
 }
 
-/// `lost`: of so many groups of duplicates nothing would be left.
 /// Says whether all that must be known before a yes is on the screen. Of the names, only as many are shown as there is room for.
-fn question(f: &mut Frame, tree: &Tree, ask: &Ask, lost: usize) -> bool {
+fn question(f: &mut Frame, tree: &Tree, ask: &Ask) -> bool {
     let (mut size, mut n) = (0, 0);
     for &i in &ask.ids {
         let x = tree.node(i);
@@ -1061,9 +1047,9 @@ fn question(f: &mut Frame, tree: &Tree, ask: &Ask, lost: usize) -> bool {
         let stay = t("Bleiben stehen, weil das System sie braucht:", "Stay because the system needs them:");
         text.push(Line::from(format!("{stay} {}", ask.stay).yellow()));
     }
-    if lost > 0 {
+    if ask.lost > 0 {
         let none = t("Gruppen, von denen keine Datei übrig bleibt:", "Groups of which no file is left:");
-        text.push(Line::from(format!("{none} {lost}").red().bold()));
+        text.push(Line::from(format!("{none} {}", ask.lost).red().bold()));
     }
     if ask.for_good {
         text.push(t("Das lässt sich nicht rückgängig machen.", "This cannot be undone.").red().into());
@@ -1219,7 +1205,7 @@ mod tests {
     fn fits_into_any_window() {
         let mut s = Tui { tree: Some(Arc::new(crate::tree::tests::sample())), ..Default::default() };
         s.changed();
-        s.ask = Some(Ask { ids: vec![1, 2, 3, 4], for_good: true, stay: 1, seen: false });
+        s.ask = Some(Ask { ids: vec![1, 2, 3, 4], for_good: true, stay: 1, seen: false, lost: 0 });
         for (w, h) in [(1, 1), (3, 2), (12, 4), (40, 8), (300, 90)] {
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             term.draw(|f| s.draw(f)).unwrap();
@@ -1282,42 +1268,98 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Whoever looked for duplicates is warned in the folders too.
+    /// Whatever happened since files alike were found, as long as this is the same tree: the last ones do not go without a
+    /// warning, and after a yes they do.
     #[test]
-    fn copies_are_watched_in_every_list() {
-        let dir = std::env::temp_dir().join(format!("platzwart-tui-kopien-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("beide")).unwrap();
-        for name in ["beide/a", "beide/b", "c"] {
-            std::fs::write(dir.join(name), vec![1; 90_000]).unwrap();
+    fn the_last_copy_is_never_forgotten() {
+        fn id(s: &Tui, name: &str) -> u32 {
+            let tree = s.tree.as_ref().unwrap();
+            (0..tree.nodes.len() as u32).find(|&i| !tree.node(i).is(GONE) && tree.name(i) == name).unwrap()
         }
-        let mut s = Tui::new(Some(sys::tidy(dir.to_str().unwrap())), Show::Dups);
-        settle(&mut s);
-        // the third one stays, and once it is gone no longer counts
-        press(&mut s, &[KeyCode::Esc, KeyCode::Char('D')]);
-        let p = picture(&mut s);
-        assert!(p.contains("Endgültig löschen?") && !p.contains("übrig bleibt"), "{p}");
-        press(&mut s, &[KeyCode::Esc, KeyCode::Down, KeyCode::Char('D'), KeyCode::Char('j')]);
-        settle(&mut s);
-        press(&mut s, &[KeyCode::Home, KeyCode::Char('D')]);
-        let p = picture(&mut s);
-        assert!(
-            s.show == Show::Folders
-                && !dir.join("c").exists()
-                && p.contains("beide")
-                && p.contains("keine Datei übrig bleibt: 1"),
-            "{p}"
-        );
-
-        // the other copy is another file by now
-        std::fs::write(dir.join("beide/b"), "neu").unwrap();
-        press(&mut s, &[KeyCode::Esc, KeyCode::Enter, KeyCode::Home, KeyCode::Char('D')]);
-        let p = picture(&mut s);
-        assert!(p.contains("Endgültig löschen?") && !p.contains("übrig bleibt"), "{p}");
-        s.at = s.rows.iter().position(|&i| s.tree.as_ref().unwrap().name(i) == "a").unwrap();
-        press(&mut s, &[KeyCode::Esc, KeyCode::Char('D'), KeyCode::Char('j')]);
-        settle(&mut s);
-        assert!(s.note.contains("hat sich geändert") && dir.join("beide/a").exists(), "{}", s.note);
+        /// Goes there in the folders.
+        fn on(s: &mut Tui, name: &str) {
+            let id = id(s, name);
+            s.enter(s.tree.as_ref().unwrap().node(id).parent, Some(id));
+        }
+        /// Reads the folder again.
+        fn read(s: &mut Tui, name: &str) {
+            on(s, name);
+            press(s, &[KeyCode::Enter, KeyCode::Char('r')]);
+        }
+        fn delete(s: &mut Tui, name: &str) {
+            on(s, name);
+            press(s, &[KeyCode::Char('D'), KeyCode::Char('j')]);
+        }
+        fn search(s: &mut Tui, least: u64) {
+            (s.dup_least, s.show) = (least, Show::Dups);
+            s.find_dups();
+        }
+        type Step = fn(&mut Tui);
+        let steps: [(&str, &[Step]); 12] = [
+            ("nothing", &[]),
+            ("a search is stopped", &[|s| search(s, 1), |s| press(s, &[KeyCode::Esc])]),
+            ("a search ends", &[|s| search(s, 1), settle]),
+            ("a search for larger files ends", &[|s| search(s, 1 << 20), settle]),
+            ("a folder is read again", &[|s| read(s, "eins"), settle]),
+            ("all of them are", &[|s| read(s, "alle"), settle]),
+            ("reading is stopped", &[|s| read(s, "alle"), |s| press(s, &[KeyCode::Esc]), settle]),
+            ("read again during a search", &[|s| search(s, 1), |s| read(s, "alle"), settle]),
+            ("a copy goes during a search", &[|s| search(s, 1), |s| delete(s, "a"), settle]),
+            ("one after the other goes", &[|s| delete(s, "a"), settle, |s| delete(s, "c"), settle]),
+            ("a folder goes", &[|s| delete(s, "eins"), settle]),
+            (
+                "deleting is stopped",
+                &[
+                    |s| {
+                        s.show_dups();
+                        s.marked = ["a", "c"].map(|name| id(s, name)).into();
+                        press(s, &[KeyCode::Char('D'), KeyCode::Char('j'), KeyCode::Esc]);
+                    },
+                    settle,
+                ],
+            ),
+        ];
+        let dir = std::env::temp_dir().join(format!("platzwart-tui-letzte-{}", std::process::id()));
+        for (what, steps) in steps {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("alle/eins")).unwrap();
+            for name in ["alle/eins/a", "alle/b", "alle/c"] {
+                std::fs::write(dir.join(name), "gleich").unwrap();
+            }
+            let mut s = Tui::new(Some(sys::tidy(dir.to_str().unwrap())), Show::Folders);
+            settle(&mut s);
+            search(&mut s, 1);
+            settle(&mut s);
+            for step in steps {
+                step(&mut s);
+            }
+            for key in [KeyCode::Char('d'), KeyCode::Char('D')] {
+                on(&mut s, "alle");
+                press(&mut s, &[key]);
+                let p = picture(&mut s);
+                assert!(p.contains("keine Datei übrig bleibt: 1"), "{what}\n{p}");
+                press(&mut s, &[KeyCode::Esc]);
+            }
+            delete(&mut s, "alle");
+            settle(&mut s);
+            assert!(!dir.join("alle").exists(), "{what}: {}", s.note);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The first yes did not know what the search found behind the question.
+    #[test]
+    fn a_search_ends_behind_the_question() {
+        let mut s = Tui { tree: Some(Arc::new(crate::tree::tests::sample())), ..Default::default() };
+        s.changed();
+        // there is no such folder
+        Arc::make_mut(s.tree.as_mut().unwrap()).path = crate::tree::tests::on_top("platzwart gibt es hier nicht");
+        press(&mut s, &[KeyCode::End, KeyCode::Char('D')]);
+        Arc::make_mut(s.tree.as_mut().unwrap()).found(vec![dups::Group { size: 5, ids: vec![3, 5] }]);
+        press(&mut s, &[KeyCode::Char('j')]);
+        assert!(s.job.is_none() && picture(&mut s).contains("keine Datei übrig bleibt: 1"));
+        press(&mut s, &[KeyCode::Char('j')]);
+        assert!(s.job.is_some());
     }
 
     /// What cannot be read must not be answered with yes.

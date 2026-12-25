@@ -45,20 +45,59 @@ impl Group {
     }
 }
 
-/// Of how many groups no file would be left. Files also go with a folder they lie in.
-pub fn lost(tree: &Tree, groups: &[Group], going: &[u32]) -> usize {
-    let going: HashSet<u32> = going.iter().copied().collect();
-    let goes = |&i: &u32| tree.up(i).any(|a| going.contains(&a));
-    groups.iter().filter(|g| g.ids.iter().all(goes)).count()
+/// What is known about files that are all the same lies in the tree and goes along with every change to it: there is no way
+/// to change the tree and forget that a file is the last of its kind.
+impl Tree {
+    /// All that was ever found in this tree. No file is in two groups, and in some only one is left.
+    pub fn known(&self) -> impl Iterator<Item = &Group> {
+        self.groups.iter().flatten().chain(&self.unlisted)
+    }
+
+    /// Of how many groups no file would be left. Files also go with a folder they lie in.
+    pub fn lost(&self, going: &[u32]) -> usize {
+        let going: HashSet<u32> = going.iter().copied().collect();
+        self.known().filter(|g| g.ids.iter().all(|&i| self.up(i).any(|a| going.contains(&a)))).count()
+    }
+
+    /// Takes in what a search found, also when entries went or were read again since it began. Of files it does not name,
+    /// as they are smaller than it was told to look for or could not be read, it says nothing: what was known stays.
+    pub fn found(&mut self, mut new: Vec<Group>) {
+        follow(self, &mut new);
+        let named: HashSet<u32> = new.iter().flat_map(|g| g.ids.iter().copied()).collect();
+        self.unlisted.extend(self.groups.replace(new).into_iter().flatten());
+        self.unlisted.iter_mut().for_each(|g| g.ids.retain(|i| !named.contains(i)));
+        self.sort_groups();
+    }
+
+    /// To be called whenever entries went or were read again.
+    pub fn sort_groups(&mut self) {
+        let (mut groups, mut unlisted) = (self.groups.take(), std::mem::take(&mut self.unlisted));
+        groups.iter_mut().chain([&mut unlisted]).for_each(|groups| follow(self, groups));
+        // a file that is left alone is no duplicate any more, but the last one
+        unlisted.extend(groups.iter_mut().flat_map(|groups| groups.extract_if(.., |g| g.ids.len() < 2)));
+        unlisted.retain(|g| !g.ids.is_empty());
+        (self.groups, self.unlisted) = (groups, unlisted);
+    }
 }
 
-/// Takes out what was deleted. A file that is left alone is no duplicate any more; gives back all of these.
-pub fn without_gone(tree: &Tree, groups: &mut Vec<Group>) -> Vec<u32> {
-    let alone = groups.extract_if(.., |g| {
-        g.ids.retain(|&i| !tree.node(i).is(GONE));
-        g.ids.len() < 2
-    });
-    alone.flat_map(|g| g.ids).collect()
+/// Files of a folder that was read again have new numbers. Those that went or are different by now drop out.
+fn follow(tree: &Tree, groups: &mut [Group]) {
+    let went = |i: &u32| tree.node(*i).is(GONE);
+    let sizes: HashSet<u64> = groups.iter().filter(|g| g.ids.iter().any(went)).map(|g| g.size).collect();
+    if sizes.is_empty() {
+        return;
+    }
+    let same_size = tree.files().filter(|&i| sizes.contains(&tree.node(i).size));
+    let now: HashMap<PathBuf, u32> = same_size.map(|i| (tree.path_of(i), i)).collect();
+    let as_before = |i: u32, new: u32| {
+        let (a, b) = (tree.node(i), tree.node(new));
+        (a.size, a.mtime) == (b.size, b.mtime)
+    };
+    for g in groups {
+        let new =
+            |i| if went(&i) { now.get(&tree.path_of(i)).copied().filter(|&new| as_before(i, new)) } else { Some(i) };
+        g.ids = g.ids.iter().copied().filter_map(new).collect();
+    }
 }
 
 pub struct Job {
@@ -205,5 +244,46 @@ mod tests {
         let found = start(Arc::new(t), 1, || {}).rx.recv().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(found.len() == 10 && found.is_sorted_by_key(|g| g.ids[0]), "{found:?}");
+    }
+
+    /// Of a newer search counts what it says, and of the files it does not name what was known before.
+    #[test]
+    fn what_was_found_adds_up() {
+        use crate::tree::{DIR, NONE, Node, Part, tests::w};
+        let mut part = Part::default();
+        part.add(&w("."), Node { parent: NONE, flags: DIR, ..Default::default() });
+        for name in ["a", "b", "c", "d"] {
+            part.add(&w(name), Node { parent: 0, size: 5, mtime: 1, ..Default::default() });
+        }
+        let mut tree = Tree::build(part, 0, "x".into());
+        let group = |ids: &[u32]| vec![Group { size: 5, ids: ids.into() }];
+        let lost = |tree: &Tree| [&[1][..], &[1, 2], &[1, 2, 3], &[3, 4]].map(|going| tree.lost(going));
+        assert_eq!(lost(&tree), [0; 4]);
+        tree.found(group(&[1, 2, 3]));
+        assert_eq!(lost(&tree), [0, 0, 1, 0]);
+        // the first one could not be read this time
+        tree.found(group(&[2, 3]));
+        assert_eq!(lost(&tree), [1, 1, 2, 0]);
+        tree.found(Vec::new());
+        assert_eq!(lost(&tree), [1, 1, 2, 0]);
+        // the third one is another file by now
+        tree.found(group(&[3, 4]));
+        assert_eq!(lost(&tree), [1, 2, 2, 1]);
+        tree.found(group(&[1, 2, 3, 4]));
+        assert_eq!(lost(&tree), [0; 4]);
+        // of what went while the search ran one is left, and it is no duplicate
+        tree.remove(&[2, 3]);
+        tree.found(group(&[1, 2, 3]));
+        assert_eq!(lost(&tree), [1, 1, 1, 1]);
+        assert!(tree.groups.as_ref().is_some_and(Vec::is_empty));
+        // read again: the one that is as before is still known by its new number, the other is a different file
+        let mut part = Part::default();
+        part.add(&w("."), Node { parent: NONE, flags: DIR, ..Default::default() });
+        for (name, mtime) in [("d", 2), ("a", 1)] {
+            part.add(&w(name), Node { parent: 0, size: 5, mtime, ..Default::default() });
+        }
+        tree.replace(0, Tree::build(part, 0, "x".into())).unwrap();
+        let [a, d] = ["a", "d"].map(|name| tree.kids(0).iter().copied().find(|&i| tree.name(i) == name).unwrap());
+        assert_eq!([tree.lost(&[a]), tree.lost(&[d])], [1, 0]);
     }
 }

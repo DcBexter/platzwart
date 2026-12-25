@@ -87,6 +87,12 @@ fn confirm(app: &mut App, ui: &mut Ui, f: &mut Face, q: &mut Question) {
     }
     rust_bausteine::look::buttons(ui, |ui| {
         if yes_or_no(ui, f, q.for_good) {
+            // a search may have ended since: then what it says comes first, and is asked for again
+            let lost = tree.lost(&q.list);
+            if lost > q.lost {
+                (q.lost, f.close, app.fresh_dialog) = (lost, false, true);
+                return;
+            }
             app.set.ask_bin = !q.never;
             app.save();
             app.delete(ui.ctx(), std::mem::take(&mut q.list), q.for_good);
@@ -186,8 +192,9 @@ mod tests {
         let mut app = App::new(&ctx, None, Some("x".into()), None);
         // the program is told to delete here, so there must be nothing
         let nowhere = std::env::temp_dir().join(format!("platzwart-nichts-{}", std::process::id()));
-        app.tree = Some(Arc::new(Tree::build(part, 0, nowhere.display().to_string())));
-        app.groups = Some(vec![crate::dups::Group { size: 5, ids: vec![2, 3] }]);
+        let mut tree = Tree::build(part, 0, nowhere.display().to_string());
+        tree.groups = Some(vec![crate::dups::Group { size: 5, ids: vec![2, 3] }]);
+        app.tree = Some(Arc::new(tree));
         let size = egui::vec2(720.0, 460.0);
         let mut ask = |sel: &[u32], ask_bin, never, key| {
             (app.set.ask_bin, app.sel) = (ask_bin, sel.iter().copied().collect());
@@ -210,6 +217,21 @@ mod tests {
         assert_eq!(ask(&[3], true, true, egui::Key::Escape), (Some(0), true, false));
         assert_eq!(ask(&[3], true, true, egui::Key::Enter), (Some(0), false, true));
         assert_eq!(ask(&[1, 4], false, true, egui::Key::Escape), (None, false, true));
+
+        // the search ends behind the question: the first yes did not know
+        Arc::make_mut(app.tree.as_mut().unwrap()).groups = None;
+        app.set.ask_bin = true;
+        app.sel = [2, 3].into();
+        app.acts.push(Act::Delete { for_good: false });
+        run(&mut app, &ctx, size, Vec::new());
+        run(&mut app, &ctx, size, Vec::new());
+        Arc::make_mut(app.tree.as_mut().unwrap()).found(vec![crate::dups::Group { size: 5, ids: vec![2, 3] }]);
+        for asked in [true, false] {
+            run(&mut app, &ctx, size, press(egui::Key::Enter, egui::Modifiers::NONE));
+            assert_eq!(matches!(&app.dialog, Some(Dialog::Delete(q)) if q.lost == 1), asked);
+            assert_eq!(app.job.is_none(), asked);
+            run(&mut app, &ctx, size, Vec::new());
+        }
     }
 
     /// Of what cannot be undone the names must be seen.

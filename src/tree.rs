@@ -1,6 +1,7 @@
 //! All files and folders of a scan in flat arrays: one fixed-size record per entry, all names in one block.
 //! That keeps millions of entries small and lets every step after the scan run in parallel.
 
+use crate::dups::Group;
 use crate::text::t;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -156,6 +157,10 @@ pub struct Tree {
     pub path: String,
     /// where that led when it was read, past all links; None where the system does not say
     pub real: Option<PathBuf>,
+    /// files that are all the same, as the last search found them; None before the first one
+    pub groups: Option<Vec<Group>>,
+    /// groups that are not shown, but the last file of each must not go without a question
+    pub(crate) unlisted: Vec<Group>,
 }
 
 /// The files of one folder never lie in the array of another, so each thread may write its own.
@@ -201,7 +206,7 @@ impl Tree {
                 p.kid_count += 1;
             }
         }
-        let mut t = Tree { nodes, names, kids, exts: Vec::new(), root, path, real: None };
+        let mut t = Tree { nodes, names, kids, root, path, ..Default::default() };
         t.nodes[root as usize].parent = NONE;
         t.sum_up();
         t.sort_kids();
@@ -386,6 +391,7 @@ impl Tree {
             }
         }
         self.tidy_lists(touched);
+        self.sort_groups();
     }
 
     /// Leaves out what is gone from the lists of these folders and puts the largest first again.
@@ -458,6 +464,7 @@ impl Tree {
             p.mtime = p.mtime.max(root.mtime);
         }
         self.tidy_lists(self.chain(id));
+        self.sort_groups();
         Ok(())
     }
 }

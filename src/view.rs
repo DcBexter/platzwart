@@ -580,7 +580,7 @@ impl App {
         }
     }
 
-    fn dup_bar(&mut self, ui: &mut Ui) {
+    fn dup_bar(&mut self, ui: &mut Ui, tree: &Tree) {
         let p = pal(ui);
         if let Some(d) = &self.dups {
             let (read, total) = (d.p.read.load(Relaxed), d.p.total.load(Relaxed));
@@ -601,7 +601,7 @@ impl App {
             }
         });
         least.response.accessible_name(t("Größe der Dateien", "Size of the files"));
-        if let Some(g) = self.groups.as_ref().filter(|g| !g.is_empty()) {
+        if let Some(g) = tree.groups.as_ref().filter(|g| !g.is_empty()) {
             let button =
                 rust_bausteine::look::button(ui, t("Alle bis auf die neueste markieren", "Mark all but the newest"));
             if button.on_hover_text(t("Danach mit „Papierkorb“ aufräumen", "Then clean up with “Recycle”")).clicked()
@@ -617,8 +617,8 @@ impl App {
 
     fn dup_list(&mut self, ui: &mut Ui, tree: &Arc<Tree>) {
         let p = pal(ui);
-        ui.horizontal_wrapped(|ui| self.dup_bar(ui));
-        let Some(groups) = &self.groups else {
+        ui.horizontal_wrapped(|ui| self.dup_bar(ui, tree));
+        let Some(groups) = &tree.groups else {
             ui.add_space(step::L);
             ui.label(
                 RichText::new(t(
@@ -1478,8 +1478,9 @@ pub mod tests {
         app.colors = vec![Color32::default()];
         app.types = vec![0];
         app.open.insert(0);
-        app.groups = Some(vec![crate::dups::Group { size: 40 << 30, ids: vec![2, 3] }]);
-        app.tree = Some(Arc::new(Tree::build(part, 0, path.into())));
+        let mut tree = Tree::build(part, 0, path.into());
+        tree.groups = Some(vec![crate::dups::Group { size: 40 << 30, ids: vec![2, 3] }]);
+        app.tree = Some(Arc::new(tree));
         app
     }
 

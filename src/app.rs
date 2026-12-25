@@ -159,7 +159,6 @@ pub struct App {
     pub colors: Vec<Color32>,
     pub types: Vec<u32>,
     pub dups: Option<dups::Job>,
-    pub groups: Option<Vec<dups::Group>>,
     pub job: Option<clean::Job>,
     pub dialog: Option<Dialog>,
     /// a dialog that has just appeared takes the keyboard
@@ -248,7 +247,6 @@ impl App {
             colors: Vec::new(),
             types: Vec::new(),
             dups: None,
-            groups: None,
             job: None,
             dialog: None,
             fresh_dialog: false,
@@ -395,7 +393,7 @@ impl App {
 
     fn forget(&mut self) {
         self.stop_dups();
-        (self.tree, self.groups, self.space, self.space_rx) = (None, None, None, None);
+        (self.tree, self.space, self.space_rx) = (None, None, None);
         self.sel.clear();
         self.open.clear();
         self.rows.clear();
@@ -451,10 +449,6 @@ impl App {
         }
         if tree.node(self.tiles.root).is(GONE) {
             self.tiles.root = tree.root;
-        }
-        // chosen as a copy: without its group nothing would warn that it is the last one
-        for alone in self.groups.as_mut().map_or(Vec::new(), |groups| dups::without_gone(tree, groups)) {
-            self.sel.remove(&alone);
         }
         let mut order: Vec<u32> = (0..tree.exts.len() as u32).filter(|&e| tree.exts[e as usize].files > 0).collect();
         order.sort_by_key(|&e| std::cmp::Reverse((tree.exts[e as usize].alloc, tree.exts[e as usize].files)));
@@ -533,7 +527,10 @@ impl App {
         match self.tab {
             Tab::Folders => self.rows.iter().map(|r| r.0).collect(),
             Tab::Files => self.files.ids.clone(),
-            Tab::Dups => self.groups.iter().flatten().flat_map(|g| g.ids.iter().copied()).collect(),
+            Tab::Dups => {
+                let groups = self.tree.iter().flat_map(|t| &t.groups).flatten();
+                groups.flat_map(|g| g.ids.iter().copied()).collect()
+            }
         }
     }
 
@@ -597,7 +594,7 @@ impl App {
             }
             return;
         }
-        let lost = dups::lost(&tree, self.groups.as_deref().unwrap_or_default(), &list);
+        let lost = tree.lost(&list);
         if for_good || self.set.ask_bin || !stays.is_empty() || lost > 0 {
             self.dialog(Dialog::Delete(Question { list, stays, lost, for_good, never: !self.set.ask_bin }));
         } else {
@@ -607,10 +604,8 @@ impl App {
 
     pub fn delete(&mut self, ctx: &egui::Context, list: Vec<u32>, for_good: bool) {
         let Some(tree) = &self.tree else { return };
-        // what was marked among the duplicates stays chosen in the other tabs
-        let copies = self.groups.as_deref().unwrap_or_default();
         let ctx = ctx.clone();
-        self.job = Some(clean::start(tree, &list, copies, for_good, move || ctx.request_repaint()));
+        self.job = Some(clean::start(tree, &list, for_good, move || ctx.request_repaint()));
     }
 
     fn deleted(&mut self, ctx: &egui::Context, done: Vec<clean::Done>, for_good: bool) {
@@ -711,9 +706,10 @@ impl App {
             self.deleted(ctx, done, j.for_good);
         }
         if let Some(g) = self.dups.as_ref().and_then(|d| d.rx.try_recv().ok()) {
-            (self.dups, self.groups) = (None, Some(g));
-            // something may have been deleted while the search ran
-            self.changed(ctx);
+            self.dups = None;
+            if let Some(tree) = &mut self.tree {
+                Arc::make_mut(tree).found(g);
+            }
         }
         if let Some(r) = self.export.as_ref().and_then(|e| e.try_recv().ok()) {
             self.export = None;
@@ -956,18 +952,14 @@ impl App {
         let Some(tree) = &self.tree else { return };
         let ctx = ctx.clone();
         self.dups = Some(dups::start(tree.clone(), self.set.dup_least, move || ctx.request_repaint()));
-        // until there are new groups nothing would warn of the last copy
-        for copy in self.groups.take().into_iter().flatten().flat_map(|g| g.ids) {
-            self.sel.remove(&copy);
-        }
         self.save();
     }
 
     /// Of each group all but the newest file.
     fn mark_spare(&mut self) {
-        let (Some(tree), Some(groups)) = (&self.tree, &self.groups) else { return };
+        let Some(tree) = &self.tree else { return };
         self.sel.clear();
-        for g in groups {
+        for g in tree.groups.iter().flatten() {
             self.sel.extend(g.all_but_newest(tree));
         }
         self.cur = self.sel.first().copied().unwrap_or(NONE);
@@ -1113,63 +1105,123 @@ mod tests {
         part.add(&w("eins"), Node { size: 5, alloc: 5, parent: 1, ..Default::default() });
         part.add(&w("zwei"), Node { size: 5, alloc: 5, ..Default::default() });
         let nowhere = std::env::temp_dir().join(format!("platzwart-keine-kopien-{}", std::process::id()));
-        app.tree = Some(Arc::new(Tree::build(part, 0, nowhere.display().to_string())));
-        app.groups = Some(vec![dups::Group { size: 5, ids: vec![2, 3] }]);
+        let mut tree = Tree::build(part, 0, nowhere.display().to_string());
+        tree.groups = Some(vec![dups::Group { size: 5, ids: vec![2, 3] }]);
+        app.tree = Some(Arc::new(tree));
         app.set.ask_bin = false;
         app
     }
 
-    /// Without the groups nothing warns of the last copy, so what was marked in them must not wait for a Delete.
-    #[test]
-    fn marks_go_with_their_group() {
-        let ctx = egui::Context::default();
-        let mut app = with_copies(&ctx);
-        app.sel = [1, 2, 3].into();
-        app.one(&ctx, Act::FindDups);
-        // the folder was chosen by its name
-        assert_eq!(app.sel, [1].into());
-        app.one(&ctx, Act::StopDups);
-        app.sel.clear();
-        app.one(&ctx, Act::Delete { for_good: false });
-        assert!(app.job.is_none() && app.dialog.is_none());
-
-        // zwei was marked and eins should stay, but is not there any more when its folder is read again
-        let mut app = with_copies(&ctx);
-        app.sel = [0, 3].into();
-        let mut part = crate::tree::Part::default();
-        part.nodes.push(crate::tree::Node { flags: DIR, parent: NONE, ..Default::default() });
-        let job = scan::start("gibt es nicht".into(), Some(1), || {});
-        app.scanned(&ctx, job, (Ok((Tree::build(part, 0, "x".into()), Way::Folders)), Duration::ZERO));
-        assert!(app.sel == [0].into() && app.groups.as_ref().is_some_and(Vec::is_empty));
-
-        // as long as there are two of them, all stays as it was, and the last ones are asked for
-        let mut app = with_copies(&ctx);
-        app.sel = [2, 3].into();
-        app.changed(&ctx);
-        app.one(&ctx, Act::Delete { for_good: false });
-        assert!(app.job.is_none() && matches!(&app.dialog, Some(Dialog::Delete(q)) if q.lost == 1));
+    fn id(app: &App, name: &str) -> u32 {
+        let tree = app.tree.as_ref().unwrap();
+        (0..tree.nodes.len() as u32).find(|&i| !tree.node(i).is(GONE) && tree.name(i) == name).unwrap()
     }
 
-    /// The window hands the groups on to the check whether a copy still is one.
-    #[test]
-    fn a_changed_copy_stays() {
-        let dir = std::env::temp_dir().join(format!("platzwart-fenster-kopie-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for name in ["a", "b"] {
-            std::fs::write(dir.join(name), "gleich").unwrap();
+    fn settle(app: &mut App, ctx: &egui::Context) {
+        while app.busy() || app.dups.is_some() {
+            std::thread::sleep(Duration::from_millis(1));
+            app.collect(ctx);
         }
+    }
+
+    fn search(app: &mut App, ctx: &egui::Context, least: u64) {
+        app.set.dup_least = least;
+        app.one(ctx, Act::FindDups);
+    }
+
+    fn read(app: &mut App, ctx: &egui::Context, folder: &str) {
+        app.one(ctx, Act::RescanFolder(id(app, folder)));
+    }
+
+    fn delete(app: &mut App, ctx: &egui::Context, names: &[&str]) {
+        app.delete(ctx, names.iter().map(|name| id(app, name)).collect(), true);
+    }
+
+    /// Whatever happened since files alike were found, as long as this is the same tree: the last ones do not go without a
+    /// question, in no list, and after a yes they do.
+    #[test]
+    fn the_last_copy_is_never_forgotten() {
+        type Step = fn(&mut App, &egui::Context);
+        // a step that is not the last may end or not before the next one begins
+        let steps: [(&str, &[Step]); 13] = [
+            ("nothing", &[]),
+            ("a search runs", &[|app, ctx| search(app, ctx, 1)]),
+            ("a search is stopped", &[|app, ctx| search(app, ctx, 1), |app, ctx| app.one(ctx, Act::StopDups)]),
+            ("a search ends", &[|app, ctx| search(app, ctx, 1), settle]),
+            ("a search for larger files ends", &[|app, ctx| search(app, ctx, 1 << 20), settle]),
+            ("a folder is read again", &[|app, ctx| read(app, ctx, "eins"), settle]),
+            (
+                "one after the other is",
+                &[|app, ctx| read(app, ctx, "eins"), settle, |app, ctx| read(app, ctx, "zwei"), settle],
+            ),
+            (
+                "read again during a search",
+                &[|app, ctx| search(app, ctx, 1), |app, ctx| read(app, ctx, "eins"), settle],
+            ),
+            (
+                "a copy goes during a search",
+                &[|app, ctx| search(app, ctx, 1), |app, ctx| delete(app, ctx, &["a"]), settle],
+            ),
+            (
+                "one after the other goes",
+                &[|app, ctx| delete(app, ctx, &["a"]), settle, |app, ctx| delete(app, ctx, &["c"]), settle],
+            ),
+            ("a folder and a file go", &[|app, ctx| delete(app, ctx, &["eins", "c"]), settle]),
+            (
+                "deleting is stopped",
+                &[|app, ctx| delete(app, ctx, &["a", "c"]), |app, ctx| app.one(ctx, Act::StopDelete), settle],
+            ),
+            (
+                "a folder went only in part",
+                &[
+                    |app, ctx| {
+                        let (id, error) = (id(app, "eins"), Some("x".into()));
+                        let path = app.tree.as_ref().unwrap().path_of(id);
+                        let part = clean::Done { id, path, error, whole: false, denied: false, gone: false };
+                        app.deleted(ctx, vec![part], true);
+                    },
+                    settle,
+                ],
+            ),
+        ];
         let ctx = egui::Context::default();
-        let mut app = with_copies(&ctx);
-        let tree = Arc::new(scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap().0);
-        app.groups = Some(dups::start(tree.clone(), 1, || {}).rx.recv().unwrap());
-        app.tree = Some(tree.clone());
-        std::fs::write(dir.join("b"), "anders!").unwrap();
-        let a = tree.kids(0).iter().copied().find(|&i| tree.name(i) == "a").unwrap();
-        app.delete(&ctx, vec![a], true);
-        app.job.take().unwrap().rx.recv().unwrap();
-        let there = dir.join("a").exists();
+        let dir = std::env::temp_dir().join(format!("platzwart-letzte-{}", std::process::id()));
+        for (what, steps) in steps {
+            let _ = std::fs::remove_dir_all(&dir);
+            for (folder, file) in [("eins", "a"), ("zwei", "b"), (".", "c")] {
+                std::fs::create_dir_all(dir.join(folder)).unwrap();
+                std::fs::write(dir.join(folder).join(file), "gleich").unwrap();
+            }
+            let mut app = with_copies(&ctx);
+            app.tree = Some(Arc::new(scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap().0));
+            search(&mut app, &ctx, 1);
+            settle(&mut app, &ctx);
+            for step in steps {
+                step(&mut app, &ctx);
+            }
+            let left = |app: &App| -> Vec<u32> {
+                let tree = app.tree.as_ref().unwrap();
+                (0..tree.nodes.len() as u32).filter(|&i| !tree.node(i).is(GONE | DIR)).collect()
+            };
+            let files = left(&app);
+            assert!(!files.is_empty(), "{what}");
+            let tree = app.tree.clone().unwrap();
+            let folders = files.iter().map(|&i| if tree.name(i) == "c" { i } else { tree.node(i).parent });
+            for (tab, sel) in [Tab::Folders, Tab::Files, Tab::Dups].into_iter().flat_map(|tab| {
+                [files.clone(), folders.clone().collect(), files.iter().copied().chain(folders.clone()).collect()]
+                    .map(|sel| (tab, sel))
+            }) {
+                (app.tab, app.sel, app.dialog) = (tab, sel.into_iter().collect(), None);
+                app.one(&ctx, Act::Delete { for_good: false });
+                let asks = matches!(&app.dialog, Some(Dialog::Delete(q)) if q.lost == 1);
+                assert!(asks && app.job.is_none(), "{what}: {tab:?} {:?}", app.sel);
+            }
+            let Some(Dialog::Delete(q)) = app.dialog.take() else { unreachable!() };
+            app.delete(&ctx, q.list, true);
+            settle(&mut app, &ctx);
+            assert!(left(&app).is_empty() && !dir.join("c").exists() && !dir.join("zwei").exists(), "{what}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(there);
     }
 
     /// Only then Windows can be asked for rights, and with a quote in the path never.
@@ -1280,7 +1332,7 @@ mod tests {
         until(&mut app, &|a| a.files.found == 1);
         app.tab = Tab::Dups;
         app.acts.push(Act::FindDups);
-        until(&mut app, &|a| a.groups.as_ref().is_some_and(|g| g.len() == 1));
+        until(&mut app, &|a| a.tree.as_ref().unwrap().groups.as_ref().is_some_and(|g| g.len() == 1));
         app.acts.push(Act::MarkSpare);
         frame(&mut app, vec![]);
         assert_eq!(app.sel.len(), 1);
