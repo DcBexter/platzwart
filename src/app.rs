@@ -9,7 +9,7 @@ use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
 use eframe::egui::{self, Color32, Key, Modifiers};
 use rayon::prelude::*;
-use rust_bausteine::settings::{Problem, load, save};
+use rust_bausteine::settings::{Problem, save};
 use rust_bausteine::update::Event;
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
@@ -215,10 +215,7 @@ impl App {
         let (set, problem) = match &shot {
             // pictures look the same everywhere
             Some(_) => (Settings { no_update_look: true, ask_admin: false, ..Default::default() }, None),
-            None => match load::<Settings>(&settings::file()) {
-                Ok(found) => (found.unwrap_or_default(), None),
-                Err(problem) => (Settings::default(), Some(problem)),
-            },
+            None => settings::open(&settings::file()),
         };
         let mut app = App {
             set,
@@ -266,7 +263,11 @@ impl App {
         };
         app.apply(ctx);
         if let Some(problem) = problem {
-            app.tell(t("Einstellungen nicht geladen", "Settings not loaded"), why_not_loaded(&problem), true);
+            let mut text = why_not_loaded(&problem);
+            if app.set.no_update_look {
+                text += t("\nDie Suche nach Updates ist aus.", "\nLooking for updates is off.");
+            }
+            app.tell(t("Einstellungen nicht geladen", "Settings not loaded"), text, true);
         }
         app.set.update.off = app.set.no_update_look;
         app.update.start(ctx, &update::at_start(&app.set.update, update::is_off_by_variable()));

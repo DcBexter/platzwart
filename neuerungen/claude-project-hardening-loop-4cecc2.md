@@ -8,6 +8,7 @@
 - **Schmale Fenster:** Kein Knopf wird mehr abgeschnitten. Im Terminal haben Namen mehr Platz, und gekürzte sind an „…“ zu erkennen.
 - **Alle Tasten im Terminal:** Die Taste `?` zeigt sie auf einen Blick.
 - **Netzlaufwerke:** Das Fenster bleibt bedienbar, wenn eines nicht antwortet.
+- **Suche nach Updates:** Einmal abgeschaltet, bleibt sie aus, auch wenn die Datei mit den Einstellungen beschädigt ist.
 - **Verknüpfte Ordner:** Ihr Inhalt zählt nach dem neuen Einlesen nicht mehr doppelt.
 - **Sparsamer:** Das Einlesen unter Windows und die Suche nach Duplikaten brauchen weniger Rechenzeit, große Laufwerke auch weniger Arbeitsspeicher.
 - **Immer dasselbe Ergebnis:** Hat eine Datei mehrere Namen, zählt sie bei jedem Einlesen im selben Ordner. Bisher konnten die Größen einzelner Ordner schwanken.
@@ -23,6 +24,7 @@
 - **Narrow windows:** No button is cut off any more. In the terminal names have more room, and shortened ones end with “…”.
 - **All keys in the terminal:** The key `?` shows them at a glance.
 - **Network drives:** The window keeps responding when one of them does not answer.
+- **Looking for updates:** Once switched off it stays off, even if the settings file is damaged.
 - **Linked folders:** Their contents no longer count twice after reading them again.
 - **Lighter:** Reading on Windows and looking for duplicates take less processor time, large drives also less memory.
 - **Always the same result:** A file with several names counts in the same folder every time it is read. Until now the sizes of some folders could vary.

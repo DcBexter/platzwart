@@ -496,7 +496,7 @@ fn run(mut args: Args, window: &Settings) -> Result<(), String> {
 pub fn main() {
     #[cfg(windows)]
     sys::only_system_libraries();
-    let window: Settings = read_json(&settings::file());
+    let window = settings::read(&settings::file());
     text::set_german(window.is_german());
     let only_list = !io::stdout().is_terminal() || !io::stdin().is_terminal();
     let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()), only_list);
