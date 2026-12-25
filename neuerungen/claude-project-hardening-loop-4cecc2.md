@@ -9,6 +9,8 @@
 - **Alle Tasten im Terminal:** Die Taste `?` zeigt sie auf einen Blick.
 - **Netzlaufwerke:** Das Fenster bleibt bedienbar, wenn eines nicht antwortet.
 - **Verknüpfte Ordner:** Ihr Inhalt zählt nach dem neuen Einlesen nicht mehr doppelt.
+- **Sparsamer:** Das Einlesen unter Windows und die Suche nach Duplikaten brauchen weniger Rechenzeit, große Laufwerke auch weniger Arbeitsspeicher.
+- **Immer dasselbe Ergebnis:** Hat eine Datei mehrere Namen, zählt sie bei jedem Einlesen im selben Ordner. Bisher konnten die Größen einzelner Ordner schwanken.
 - **Für Skripte:** Eine Liste mit `-f` oder `-d` braucht ein Laufwerk oder einen Ordner. Fehlt die Angabe, endet `platzwart-cli` mit einem Fehler (Exit-Code 2), statt die Laufwerke auszugeben.
 
 ## New
@@ -22,4 +24,6 @@
 - **All keys in the terminal:** The key `?` shows them at a glance.
 - **Network drives:** The window keeps responding when one of them does not answer.
 - **Linked folders:** Their contents no longer count twice after reading them again.
+- **Lighter:** Reading on Windows and looking for duplicates take less processor time, large drives also less memory.
+- **Always the same result:** A file with several names counts in the same folder every time it is read. Until now the sizes of some folders could vary.
 - **For scripts:** A list with `-f` or `-d` needs a drive or folder. Without one, `platzwart-cli` ends with an error (exit code 2) instead of printing the drives.

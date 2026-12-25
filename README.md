@@ -15,7 +15,7 @@ Platzwart liest ein Laufwerk ein und zeigt als Liste und als Karte, was darauf w
 
 ## Außerordentlich schnell
 
-Platzwart ist in Rust geschrieben und nutzt alle Kerne des Prozessors. Gemessen auf einem Ryzen 9 9950X3D mit zwei gewöhnlichen SATA-SSDs (Samsung 860 EVO), Ordner für Ordner gelesen und ohne Administratorrechte:
+Platzwart ist in Rust geschrieben und arbeitet auf vielen Prozessorkernen zugleich. Gemessen auf einem Ryzen 9 9950X3D mit zwei gewöhnlichen SATA-SSDs (Samsung 860 EVO), Ordner für Ordner gelesen und ohne Administratorrechte:
 
 | Laufwerk | Erstes Einlesen | Erneutes Einlesen |
 |---|---|---|
