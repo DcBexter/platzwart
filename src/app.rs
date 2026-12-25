@@ -584,7 +584,10 @@ impl App {
         }
         if let Some(at) = before.iter().position(|&i| i == self.cur) {
             let (above, below) = before.split_at(at);
-            self.cur = below.iter().chain(above.iter().rev()).copied().find(|i| shown.contains(i)).unwrap_or(NONE);
+            let near = below.iter().chain(above.iter().rev()).copied().find(|i| shown.contains(i)).unwrap_or(NONE);
+            if near != self.cur {
+                (self.cur, self.anchor) = (near, near);
+            }
         }
     }
 

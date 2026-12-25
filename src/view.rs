@@ -1674,9 +1674,10 @@ pub mod tests {
         let size = vec2(1280.0, 820.0);
         let on_row = || on_row(&ctx);
         // what is no longer in the list is not chosen any more; a folder and a file from elsewhere stay so
-        for (what, found, cur, chosen) in [
-            ("one group more", &[&[5, 6][..], &[3, 4], &[1, 2]][..], 3, &[0, 1, 3, 5][..]),
-            ("one group less", &[&[1, 2]], 1, &[0, 1, 5]),
+        for (what, start, found, cur, chosen) in [
+            ("one group more", 3, &[&[5, 6][..], &[3, 4], &[1, 2]][..], 3, &[0, 1, 3, 5][..]),
+            ("one group less", 3, &[&[1, 2]], 1, &[0, 1, 5]),
+            ("only the row above is left", 2, &[&[3, 4], &[5, 6]], 4, &[0, 5]),
         ] {
             let mut app = small(&ctx, "gibt es nicht");
             (app.tree, app.tab) = (Some(Arc::new(six_files(&[&[3, 4], &[1, 2]]))), Tab::Dups);
@@ -1686,10 +1687,10 @@ pub mod tests {
                     run(app, &ctx, size, Vec::new());
                 }
             };
-            app.acts.push(Act::Pick(3, Modifiers::NONE));
+            app.acts.push(Act::Pick(start, Modifiers::NONE));
             hit(&mut app, Key::F24);
             tab_to_list(&mut app, &ctx, size);
-            assert!(on_row() && app.cur == 3, "{what}");
+            assert!(on_row() && app.cur == start, "{what}");
             app.sel.extend([0, 1, 5]);
             let (tx, rx) = std::sync::mpsc::channel();
             app.dups = Some(crate::dups::Job { p: Default::default(), rx });
@@ -1697,8 +1698,12 @@ pub mod tests {
             hit(&mut app, Key::F24);
             assert!(app.dups.is_none() && on_row() && app.cur == cur, "{what}: {} {}", on_row(), app.cur);
             assert!(app.sel.iter().eq(chosen), "{what}: {:?}", app.sel);
-            hit(&mut app, Key::ArrowDown);
-            assert!(on_row() && app.cur == cur + 1, "{what}: {}", app.cur);
+            // with Shift from the row where one is now
+            let mut shift = press(Key::ArrowDown, Modifiers::SHIFT);
+            shift.insert(0, egui::Event::ModifiersChanged(Modifiers::SHIFT));
+            run(&mut app, &ctx, size, shift);
+            run(&mut app, &ctx, size, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
+            assert!(on_row() && app.sel.iter().eq(&[cur, cur + 1]), "{what}: {:?}", app.sel);
         }
     }
 
