@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   version:
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@df19234e72517fc370743f31924ac52605660097 # v0.4.5
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -34,7 +34,7 @@ jobs:
   pakete:
     needs: version
     if: needs.version.outputs.bauen == 'true'
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@df19234e72517fc370743f31924ac52605660097 # v0.4.5
     with:
       version: ${{ needs.version.outputs.version }}
       name: Platzwart
@@ -48,7 +48,7 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write # legt Tag und Release an
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@df19234e72517fc370743f31924ac52605660097 # v0.4.5
     with:
       name: Platzwart
       tag: ${{ needs.version.outputs.tag }}
@@ -60,6 +60,6 @@ jobs:
       contents: write # legt den Branch mit den Neuerungen an
       pull-requests: write # öffnet dafür den PR
       actions: write # stößt die Prüfungen des PRs an
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@df19234e72517fc370743f31924ac52605660097 # v0.4.5
     with:
       tag: ${{ needs.version.outputs.tag }}
