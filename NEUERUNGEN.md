@@ -1,3 +1,13 @@
+## Neu in 0.16.0
+
+- **Mehr Linux-Systeme:** Platzwart läuft jetzt auch auf Red Hat Enterprise Linux, AlmaLinux und Rocky Linux ab Version 9.
+- Kleine Verbesserungen im Hintergrund
+
+## New in 0.16.0
+
+- **More Linux systems:** Platzwart now also runs on Red Hat Enterprise Linux, AlmaLinux and Rocky Linux from version 9.
+- Small improvements behind the scenes
+
 ## Neu in 0.15.0
 
 - **Rechtsklick im Explorer:** Ordner und Laufwerke haben den neuen Menüpunkt „Speicherplatz mit Platzwart anzeigen“, in Windows 11 unter „Weitere Optionen anzeigen“. Im Setup lässt er sich abwählen. Wer Platzwart schon hat, führt dafür einmal `Platzwart-Setup.exe` aus, ein Update allein richtet ihn nicht ein.
