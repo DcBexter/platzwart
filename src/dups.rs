@@ -4,6 +4,7 @@ use crate::scan::long_path;
 use crate::tree::{GONE, JUNCTION, LINK, Tree};
 use crate::walk::spinning;
 use rayon::prelude::*;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
@@ -11,6 +12,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 
 const HEAD: u64 = 64 << 10;
+
+thread_local! {
+    // a new one for each file took a fifth of the whole search when the files are small
+    static BUF: RefCell<Vec<u8>> = RefCell::new(vec![0; HEAD as usize]);
+}
 
 #[derive(Default)]
 pub struct Progress {
@@ -132,20 +138,21 @@ fn sum_of(path: &std::path::Path, most: u64, p: &Progress) -> Option<([u8; 32], 
     }
     let mut f = std::fs::File::open(long_path(path)).ok()?.take(most);
     let mut h = blake3::Hasher::new();
-    let mut buf = vec![0; HEAD as usize];
     let mut len = 0;
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            return Some((*h.finalize().as_bytes(), len));
+    BUF.with_borrow_mut(|buf| {
+        loop {
+            let n = f.read(buf).ok()?;
+            if n == 0 {
+                return Some((*h.finalize().as_bytes(), len));
+            }
+            if p.stop.load(Relaxed) {
+                return None;
+            }
+            h.update(&buf[..n]);
+            len += n as u64;
+            p.read.fetch_add(n as u64, Relaxed);
         }
-        if p.stop.load(Relaxed) {
-            return None;
-        }
-        h.update(&buf[..n]);
-        len += n as u64;
-        p.read.fetch_add(n as u64, Relaxed);
-    }
+    })
 }
 
 #[cfg(test)]
