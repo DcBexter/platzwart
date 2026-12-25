@@ -1608,6 +1608,56 @@ pub mod tests {
         assert_eq!(app.open, open);
     }
 
+    fn groups(groups: &[&[u32]]) -> Vec<crate::dups::Group> {
+        groups.iter().map(|&ids| crate::dups::Group { size: 9, ids: ids.into() }).collect()
+    }
+
+    fn six_files(alike: &[&[u32]]) -> Tree {
+        let mut part = crate::tree::Part::default();
+        part.nodes.push(crate::tree::Node { flags: crate::tree::DIR, ..Default::default() });
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            let file = crate::tree::Node { size: 9, alloc: 9, ..Default::default() };
+            part.add(&crate::tree::tests::w(name), file);
+        }
+        let mut tree = Tree::build(part, 0, "gibt es nicht".into());
+        tree.groups = Some(groups(alike));
+        tree
+    }
+
+    /// The rows may be others then.
+    #[test]
+    fn the_keyboard_stays_in_the_list_when_a_search_ends() {
+        use egui::{Key, Modifiers};
+        let ctx = egui::Context::default();
+        let size = vec2(1280.0, 820.0);
+        let on_row = || ctx.memory(|m| m.focused()).is_some_and(|f| row_focus(&ctx) == Some(f));
+        for (what, found, cur) in [("one group more", &[&[5, 6][..], &[3, 4], &[1, 2]][..], 3)] {
+            let mut app = small(&ctx, "gibt es nicht");
+            (app.tree, app.tab) = (Some(Arc::new(six_files(&[&[3, 4], &[1, 2]]))), Tab::Dups);
+            let hit = |app: &mut App, key| {
+                run(app, &ctx, size, press(key, Modifiers::NONE));
+                for _ in 0..3 {
+                    run(app, &ctx, size, Vec::new());
+                }
+            };
+            app.acts.push(Act::Pick(3, Modifiers::NONE));
+            hit(&mut app, Key::F24);
+            for _ in 0..60 {
+                if !on_row() {
+                    hit(&mut app, Key::Tab);
+                }
+            }
+            assert!(on_row() && app.cur == 3, "{what}");
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.dups = Some(crate::dups::Job { p: Default::default(), rx });
+            tx.send(groups(found)).unwrap();
+            hit(&mut app, Key::F24);
+            assert!(app.dups.is_none() && on_row() && app.cur == cur, "{what}: {} {}", on_row(), app.cur);
+            hit(&mut app, Key::ArrowDown);
+            assert!(on_row() && app.cur == cur + 1, "{what}: {}", app.cur);
+        }
+    }
+
     /// After "Cancel" one sees again where one is.
     #[test]
     fn the_keyboard_comes_back_from_a_question() {
@@ -1646,16 +1696,7 @@ pub mod tests {
         for (tab, gone) in [Tab::Folders, Tab::Files, Tab::Dups].into_iter().flat_map(|tab| [(tab, false), (tab, true)])
         {
             let mut app = small(&ctx, "gibt es nicht");
-            // four alike
-            let mut part = crate::tree::Part::default();
-            part.nodes.push(crate::tree::Node { flags: crate::tree::DIR, ..Default::default() });
-            for name in ["a", "b", "c", "d"] {
-                let file = crate::tree::Node { size: 9, alloc: 9, ..Default::default() };
-                part.add(&crate::tree::tests::w(name), file);
-            }
-            let mut tree = Tree::build(part, 0, "gibt es nicht".into());
-            tree.groups = Some(vec![crate::dups::Group { size: 9, ids: vec![1, 2, 3, 4] }]);
-            app.tree = Some(Arc::new(tree));
+            app.tree = Some(Arc::new(six_files(&[&[1, 2, 3, 4]])));
             (app.tab, app.files.stale, app.rows_stale) = (tab, true, true);
             let hit = |app: &mut App, key, modifiers| {
                 run(app, &ctx, size, press(key, modifiers));

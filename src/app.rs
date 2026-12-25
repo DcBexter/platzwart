@@ -737,6 +737,7 @@ impl App {
             if let Some(tree) = &mut self.tree {
                 Arc::make_mut(tree).found(g);
             }
+            self.stay_on_row(ctx);
         }
         if let Some(r) = self.export.as_ref().and_then(|e| e.try_recv().ok()) {
             self.export = None;
