@@ -768,7 +768,7 @@ pub mod tests {
         }
         let mut tree = crate::scan::scan(&text(&dir), false, &Default::default()).unwrap().0;
         if searched {
-            let found = crate::dups::start(Arc::new(tree.clone()), 1, || {}).rx.recv().unwrap();
+            let found = crate::dups::start(Arc::new(tree.clone()), tree.root, 1, || {}).rx.recv().unwrap();
             assert_eq!(found[0].ids.len(), 3);
             tree.found(found);
         }

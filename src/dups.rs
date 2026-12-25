@@ -208,23 +208,25 @@ fn follow(tree: &Tree, groups: &mut [Group]) {
 }
 
 pub struct Job {
+    /// the folder that is searched
+    pub within: u32,
     pub p: Arc<Progress>,
     pub rx: mpsc::Receiver<Vec<Group>>,
 }
 
 type File = (u32, PathBuf);
 
-/// Threads of its own: the window sorts and draws with those all share, and would stand still until the search is over.
-pub fn start(tree: Arc<Tree>, at_least: u64, wake: impl Fn() + Send + 'static) -> Job {
+/// Compares the files in the folder `within` and below it. Threads of its own: the window sorts and draws with those all share, and would stand still until the search is over.
+pub fn start(tree: Arc<Tree>, within: u32, at_least: u64, wake: impl Fn() + Send + 'static) -> Job {
     let p = Arc::new(Progress::default());
     let (tx, rx) = mpsc::channel();
-    let job = Job { p: p.clone(), rx };
+    let job = Job { within, p: p.clone(), rx };
     std::thread::spawn(move || {
         // a drive with a moving head reads one file after the other
         let threads = if spinning(&tree.path) { 1 } else { 0 };
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
         let work = || {
-            let todo = same_size(&tree, at_least);
+            let todo = same_size(&tree, within, at_least);
             // deleting in the meantime would have to copy the tree
             drop(tree);
             find(todo, &p)
@@ -235,13 +237,16 @@ pub fn start(tree: Arc<Tree>, at_least: u64, wake: impl Fn() + Send + 'static) -
     job
 }
 
-fn same_size(tree: &Tree, at_least: u64) -> Vec<(u64, Vec<File>)> {
+fn same_size(tree: &Tree, within: u32, at_least: u64) -> Vec<(u64, Vec<File>)> {
     // further names of the same file take up nothing, a link is not the file it leads to, and files of which nothing lies here would have to be downloaded
     let mut list: Vec<u32> = tree
         .files()
         .filter(|&i| {
             let n = tree.node(i);
-            n.size >= at_least.max(1) && !n.is(LINK | JUNCTION) && (n.alloc > 0 || n.size < 4096)
+            n.size >= at_least.max(1)
+                && !n.is(LINK | JUNCTION)
+                && (n.alloc > 0 || n.size < 4096)
+                && (within == tree.root || tree.up(i).any(|a| a == within))
         })
         .collect();
     list.par_sort_unstable_by_key(|&i| (tree.node(i).size, i));
@@ -330,13 +335,18 @@ mod tests {
             let hold = hold.clone();
             rayon::spawn(move || drop(hold.lock()));
         }
-        let job = start(t.clone(), 1, || {});
+        let job = start(t.clone(), t.root, 1, || {});
         let found = job.rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
         drop(held);
         assert_eq!(found.iter().map(|g| (g.size, g.ids.len())).collect::<Vec<_>>(), [(200_000, 3), (6, 2)]);
         assert_eq!(found[0].spare(), 400_000);
         assert_eq!(job.p.read.load(Relaxed), job.p.total.load(Relaxed));
-        assert_eq!(start(t, 1000, || {}).rx.recv().unwrap().len(), 1);
+        assert_eq!(start(t.clone(), t.root, 1000, || {}).rx.recv().unwrap().len(), 1);
+        // in a folder only what lies in it is compared: of the small files there is just one
+        let b = t.kids(t.root).iter().copied().find(|&i| t.name(i) == "b").unwrap();
+        let found = start(t.clone(), b, 1, || {}).rx.recv().unwrap();
+        assert_eq!(found.iter().map(|g| (g.size, g.ids.len())).collect::<Vec<_>>(), [(200_000, 2)]);
+        assert!(found[0].ids.iter().all(|&i| t.node(i).parent == b));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -381,7 +391,7 @@ mod tests {
             std::fs::write(dir.join(format!("{i:02}")), [i % 10; 9]).unwrap();
         }
         let (t, _) = crate::scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap();
-        let found = start(Arc::new(t), 1, || {}).rx.recv().unwrap();
+        let found = start(Arc::new(t), 0, 1, || {}).rx.recv().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(found.len() == 10 && found.is_sorted_by_key(|g| g.ids[0]), "{found:?}");
     }

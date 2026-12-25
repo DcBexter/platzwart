@@ -310,6 +310,11 @@ impl Tree {
         &self.nodes[id as usize]
     }
 
+    /// A folder with contents of its own. What a junction leads to is counted where it lies.
+    pub fn can_go_in(&self, id: u32) -> bool {
+        self.node(id).is_dir() && !self.node(id).is(JUNCTION)
+    }
+
     /// The entries of a folder, the largest first.
     pub fn kids(&self, id: u32) -> &[u32] {
         let n = self.node(id);

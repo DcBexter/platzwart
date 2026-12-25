@@ -443,7 +443,7 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
             let (read, took) = wait(&s.rx, || so_far(&s.p))?;
             let tree = Arc::new(read.map_err(|e| format!("{}: {e}", harmless(&s.path)))?.0);
             let done = if args.show == Show::Dups {
-                let d = dups::start(tree.clone(), window.dup_least, || {});
+                let d = dups::start(tree.clone(), tree.root, window.dup_least, || {});
                 out.dups(&tree, took, &wait(&d.rx, || compared(&d.p))?, args.most)
             } else {
                 out.tree(&tree, took, args.show == Show::Files, args.most)
