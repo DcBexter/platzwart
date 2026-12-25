@@ -35,7 +35,7 @@ Wie schnell es bei Ihnen geht, hängt von Laufwerk, Prozessor und Virenscanner a
 - **Windows 10/11:** [Platzwart-Setup.exe](../../releases/latest/download/Platzwart-Setup.exe) herunterladen, starten und auf **Installieren** klicken. Danach liegt das Programm auf dem Desktop und im Startmenü. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
 - **Windows ohne Installation:** [Platzwart.exe](../../releases/latest/download/Platzwart.exe) herunterladen und starten.
 - **Ubuntu ab 22.04, Debian ab 12:** [Platzwart-Linux-amd64.deb](../../releases/latest/download/Platzwart-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Platzwart-Linux-amd64.deb` installieren.
-- **Fedora, openSUSE:** [Platzwart-Linux-x86_64.rpm](../../releases/latest/download/Platzwart-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Platzwart-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Platzwart-Linux-x86_64.rpm`.
+- **Fedora, openSUSE, dazu Red Hat, AlmaLinux und Rocky Linux ab 9:** [Platzwart-Linux-x86_64.rpm](../../releases/latest/download/Platzwart-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Platzwart-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Platzwart-Linux-x86_64.rpm`.
 - **Nur fürs Windows-Terminal:** [platzwart-cli.exe](../../releases/latest/download/platzwart-cli.exe) herunterladen und dort starten.
 - **Anderes Linux:** [Platzwart-Linux-x86_64.tar.gz](../../releases/latest/download/Platzwart-Linux-x86_64.tar.gz) entpacken und `bin/platzwart --window` starten.
 
@@ -76,7 +76,7 @@ platzwart update        # neueste Version installieren
 - Systemordner und ganze Laufwerke lassen sich nicht aus Versehen löschen.
 - Ordner, die nicht lesbar waren, fehlen in der Summe. Wie viele es sind, steht oben im Fenster und unter der Liste im Terminal. Bei ganzen Laufwerken nennt das Fenster statt der Anzahl die Größe, sobald mehr als ein Hundertstel fehlt.
 - **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur zu GitHub: beim Start, um nach Updates zu suchen (nach einer gelungenen Suche erst nach sechs Stunden wieder), und wenn Sie Updates oder Neuerungen laden. GitHub sieht dabei die IP-Adresse und die Programmversion. Die Suche lässt sich unter **Hilfe → Über** abschalten, im Terminal mit der Taste `?`. Der Schalter gilt für beide. Außerdem geht es mit der Umgebungsvariable `PLATZWART_NO_UPDATE_CHECK=1`.
-- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove platzwart`, in Fedora mit `sudo dnf remove platzwart`, in openSUSE mit `sudo zypper remove platzwart`, sonst die Programmdatei löschen. Die Einstellungen bleiben erhalten, sie liegen in `%APPDATA%\Platzwart`, unter Linux in `~/.config/platzwart`.
+- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove platzwart`, in Fedora und Red Hat mit `sudo dnf remove platzwart`, in openSUSE mit `sudo zypper remove platzwart`, sonst die Programmdatei löschen. Die Einstellungen bleiben erhalten, sie liegen in `%APPDATA%\Platzwart`, unter Linux in `~/.config/platzwart`.
 
 ## Einblicke
 
