@@ -104,6 +104,8 @@ fn needed_by_linux(path: &Path, is_dir: bool, home: Option<PathBuf>) -> bool {
     // these with all that is in them
     let whole = ["/bin", "/boot", "/dev", "/efi", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/run", "/sbin", "/sys"];
     let whole = whole.iter().chain(&["/usr", "/var/lib/dpkg", "/var/lib/rpm", "/var/lib/pacman"]);
+    // systems that lie in one piece, and programs that come with all they need: only their own tools may take them away
+    let whole = whole.chain(&["/nix", "/ostree", "/sysroot", "/snap", "/var/lib/flatpak", "/var/lib/snapd"]);
     if whole.into_iter().any(|w| path.starts_with(w))
         && !(path.starts_with("/usr/local") || path.starts_with("/run/media"))
     {
@@ -401,6 +403,12 @@ pub mod tests {
             "/var",
             "/var/lib",
             "/usr/local",
+            "/nix/store/abc-glibc",
+            "/ostree/repo",
+            "/sysroot/ostree",
+            "/snap/core/1",
+            "/var/lib/flatpak/app",
+            "/var/lib/snapd/snaps/core_1.snap",
         ] {
             assert!(needed(p), "{p}");
         }
@@ -418,6 +426,8 @@ pub mod tests {
             "/var/log/alt.gz",
             "/usr/local/x",
             "/usrx",
+            "/nixos",
+            "/var/lib/docker",
         ] {
             assert!(!needed(p), "{p}");
         }
