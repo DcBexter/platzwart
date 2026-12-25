@@ -397,7 +397,8 @@ impl App {
     }
 
     fn begin(&mut self, ctx: &egui::Context, path: String) {
-        let path = sys::tidy(&path);
+        // that of a folder needs the drive to answer, and is left to the thread that reads
+        let path = if scan::is_drive(path.trim()) { sys::tidy(&path) } else { path };
         let ask = sys::CAN_ELEVATE && !self.admin && self.set.ask_admin && scan::is_drive(&path);
         let ask = ask && self.drive_of(&path).is_some_and(|d| d.wants_admin());
         if ask && sys::start_as_admin(Some(&path)) {

@@ -66,6 +66,8 @@ pub fn start(path: String, into: Option<u32>, wake: impl Fn() + Send + 'static) 
     let (tx, rx) = mpsc::channel();
     let job = Job { path: path.clone(), p: p.clone(), since, rx, into };
     std::thread::spawn(move || {
+        // here and not before: a network drive that is gone answers only after a long time
+        let path = if into.is_none() { sys::tidy(&path) } else { path };
         let r = scan(&path, into.is_none() && sys::is_admin(), &p);
         let _ = tx.send((r, since.elapsed()));
         wake();
