@@ -771,13 +771,17 @@ impl App {
         if self.dialog.is_some() || self.update.is_open() || self.tree.is_none() || self.scan.is_some() {
             return;
         }
-        let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        if hit(Modifiers::COMMAND, Key::F) {
+        if hit(ctx, Modifiers::COMMAND, Key::F) {
             self.acts.push(Act::Search);
         }
-        if hit(Modifiers::NONE, Key::F5) {
+        if hit(ctx, Modifiers::NONE, Key::F5) {
             self.acts.push(Act::Rescan);
         }
+        self.list_keys(ctx);
+    }
+
+    /// The keys for what is chosen, unless a button or a menu has the keyboard.
+    fn list_keys(&mut self, ctx: &egui::Context) {
         let focus = ctx.memory(|m| m.focused());
         let on_row = focus.is_some() && focus == crate::view::row_focus(ctx);
         if focus.is_some() && !on_row || egui::Popup::is_any_open(ctx) {
@@ -788,20 +792,20 @@ impl App {
             // they move the choice, and the keyboard goes along with it
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
-        if hit(Modifiers::SHIFT, Key::Delete) {
+        if hit(ctx, Modifiers::SHIFT, Key::Delete) {
             self.acts.push(Act::Delete { for_good: true });
-        } else if hit(Modifiers::NONE, Key::Delete) {
+        } else if hit(ctx, Modifiers::NONE, Key::Delete) {
             self.acts.push(Act::Delete { for_good: false });
         }
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
             self.acts.push(Act::CopyPath);
         }
-        if hit(Modifiers::ALT, Key::Enter) {
+        if hit(ctx, Modifiers::ALT, Key::Enter) {
             self.acts.push(Act::Properties);
-        } else if hit(Modifiers::NONE, Key::Enter) {
+        } else if hit(ctx, Modifiers::NONE, Key::Enter) {
             self.enter();
         }
-        if hit(Modifiers::NONE, Key::Backspace) {
+        if hit(ctx, Modifiers::NONE, Key::Backspace) {
             self.acts.push(Act::ZoomOut);
         }
         self.move_by_keys(ctx);
@@ -843,10 +847,10 @@ impl App {
         if self.tab != Tab::Folders {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+        if hit(ctx, Modifiers::NONE, Key::ArrowRight) {
             self.go_in();
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+        if hit(ctx, Modifiers::NONE, Key::ArrowLeft) {
             self.go_out();
         }
     }
@@ -1071,6 +1075,10 @@ impl App {
         }
         s
     }
+}
+
+fn hit(ctx: &egui::Context, m: Modifiers, k: Key) -> bool {
+    ctx.input_mut(|i| i.consume_key(m, k))
 }
 
 fn write_csv(tree: &Tree, mut out: impl std::io::Write) -> std::io::Result<()> {
