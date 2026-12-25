@@ -108,7 +108,7 @@ Aufruf: platzwart-cli [Optionen] [Laufwerk oder Ordner]
 
   -l, --list        nur eine kurze Liste ausgeben, ohne Bedienung
   -f, --files       die größten Dateien statt der Ordner
-  -d, --duplicates  Dateien mit gleichem Inhalt
+  -d, --duplicates  Dateien mit gleichem Inhalt, ab 1 MB (im Fenster einstellbar)
   -n ZAHL           so viele Zeilen in der Liste (sonst 20)
   -h, --help        diese Hilfe
   -V, --version     Version
@@ -124,7 +124,7 @@ Usage: platzwart-cli [options] [drive or folder]
 
   -l, --list        only print a short list
   -f, --files       the largest files instead of the folders
-  -d, --duplicates  files with the same content
+  -d, --duplicates  files with the same content, from 1 MB (can be set in the window)
   -n NUMBER         so many lines in the list (otherwise 20)
   -h, --help        this help
   -V, --version     version
@@ -423,6 +423,25 @@ impl<W: Write> Out<W> {
     }
 }
 
+/// What the list leaves out. `least`: smaller files were not compared.
+fn left_out(tree: &Tree, least: Option<u64>) -> Vec<String> {
+    let denied = tree.nodes.iter().filter(|n| n.is(DENIED)).count();
+    let denied = (denied > 0).then(|| {
+        let folders = if denied == 1 { t("Ordner", "folder") } else { t("Ordner", "folders") };
+        let missing = t(
+            "nicht lesbar. Was darin liegt, fehlt in den Summen.",
+            "could not be read. The sums are without what is in there.",
+        );
+        format!("{} {folders} {missing}", count(denied as u64))
+    });
+    let small = least.filter(|&least| least > 1).map(|least| {
+        let (smaller, not) =
+            (t("Dateien unter", "Files smaller than"), t("wurden nicht verglichen.", "were not compared."));
+        format!("{smaller} {} {not}", bytes(least))
+    });
+    small.into_iter().chain(denied).collect()
+}
+
 /// Waits for what runs in the background and meanwhile shows on the error output, which nobody redirects by chance, how far it is.
 fn wait<T>(rx: &mpsc::Receiver<T>, so_far: impl Fn() -> String) -> Result<T, String> {
     let show = io::stderr().is_terminal();
@@ -471,6 +490,11 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
             } else {
                 out.tree(&tree, took, args.show == Show::Files, args.most)
             };
+            if done.is_ok() {
+                // not among what other programs read
+                let least = (args.show == Show::Dups).then_some(window.dup_least);
+                left_out(&tree, least).iter().for_each(|line| eprintln!("{line}"));
+            }
             // millions of entries need not be put away one by one when the program ends anyway
             std::mem::forget(tree);
             done
@@ -608,6 +632,16 @@ mod tests {
         let rest = "      20 B   57,1 %  b.bin\n      15 B   42,9 %  2 weitere\n";
         assert_eq!(show(true, 1, false), format!("{head}{rest}"));
         assert!(show(true, 9, true).contains(&format!("y.txt  \x1b[2ma{sign}sub\x1b[0m")));
+    }
+
+    #[test]
+    fn what_the_list_leaves_out_is_said() {
+        let mut t = sample();
+        assert!(left_out(&t, None).is_empty() && left_out(&t, Some(1)).is_empty());
+        assert_eq!(left_out(&t, Some(1 << 20)), ["Dateien unter 1,0 MB wurden nicht verglichen."]);
+        t.nodes[1].flags |= DENIED;
+        t.nodes[4].flags |= DENIED;
+        assert_eq!(left_out(&t, None), ["2 Ordner nicht lesbar. Was darin liegt, fehlt in den Summen."]);
     }
 
     #[test]
