@@ -3,7 +3,7 @@
 use crate::look::{self, Query, bytes, freed_note, t};
 use crate::scan::{self, Drive, Way};
 use crate::sys;
-use crate::tree::{DIR, GONE, NONE, Tree};
+use crate::tree::{DENIED, DIR, GONE, NONE, Tree};
 use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
 use eframe::egui::{self, Color32, Key, Modifiers};
@@ -178,6 +178,8 @@ pub struct App {
     pub took: Duration,
     /// total and free bytes of the drive
     pub space: Option<(u64, u64)>,
+    /// folders the system did not let us look into
+    pub denied: usize,
     pub scan: Option<scan::Job>,
     /// folders of the tree that are read again after this scan
     again: Vec<u32>,
@@ -251,6 +253,7 @@ impl App {
             way: Way::Folders,
             took: Duration::ZERO,
             space: None,
+            denied: 0,
             scan: None,
             again: Vec::new(),
             tab: Tab::Folders,
@@ -497,6 +500,7 @@ impl App {
             self.colors[e as usize] = c;
         }
         self.types = order;
+        self.denied = tree.nodes.par_iter().filter(|n| n.is(DENIED) && !n.is(GONE)).count();
         (self.rows_stale, self.files.stale, self.tiles.stale) = (true, true, true);
         self.space = sys::space(&tree.path).or(self.space);
         self.drives_rx = load_drives(ctx, &self.drives);
@@ -1161,7 +1165,7 @@ mod tests {
         };
         until(&mut app, &|a| a.tree.is_some());
         frame(&mut app, vec![]);
-        assert_eq!(app.rows.len(), 4);
+        assert_eq!((app.rows.len(), app.denied), (4, 0));
         // the largest is the folder, right below the first row
         frame(&mut app, key(Key::ArrowDown, Modifiers::NONE));
         assert_eq!(app.tree.as_ref().unwrap().name(app.cur), "weg");

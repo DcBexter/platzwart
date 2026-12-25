@@ -386,13 +386,14 @@ impl App {
             ui.label(figures);
             if let Some(text) = unread {
                 let text = RichText::new(text).color(p.warn);
+                let missing = t(
+                    "Was darin liegt, fehlt in der Summe. In der Liste tragen solche Ordner ein Schloss.",
+                    "What is in there is missing from the sum. Such folders have a lock in the list.",
+                );
+                let again = t("Als Administrator neu einlesen", "Read again as administrator");
                 if !sys::CAN_ELEVATE || self.admin {
-                    ui.label(text);
-                } else if ui
-                    .link(text)
-                    .on_hover_text(t("Als Administrator neu einlesen", "Read again as administrator"))
-                    .clicked()
-                {
+                    ui.label(text).on_hover_text(missing);
+                } else if ui.link(text).on_hover_text(format!("{again}\n{missing}")).clicked() {
                     self.acts.push(Act::Admin);
                 }
             }
@@ -411,13 +412,19 @@ impl App {
         });
     }
 
-    /// What a scan without rights cannot see; `found` is what it has seen of the drive.
+    /// What the scan could not see; `found` is what it has seen of the drive.
     fn unread(&self, found: u64) -> Option<String> {
+        let not = t("nicht lesbar", "not readable");
         let whole = self.tree.as_ref().is_some_and(|t| crate::scan::is_drive(&t.path));
-        let (total, free) = self.space.filter(|_| whole)?;
-        let lost = (total - free.min(total)).saturating_sub(found);
-        (self.way == Way::Folders && !self.admin && lost > total / 100)
-            .then(|| format!("{} {}", bytes(lost), t("nicht lesbar", "not readable")))
+        let lost = self.space.filter(|_| whole).map_or(0, |(total, free)| {
+            let lost = total.saturating_sub(free).saturating_sub(found);
+            if lost > total / 100 { lost } else { 0 }
+        });
+        if self.way == Way::Folders && !self.admin && lost > 0 {
+            return Some(format!("{} {not}", bytes(lost)));
+        }
+        let folders = if self.denied == 1 { t("Ordner", "folder") } else { t("Ordner", "folders") };
+        (self.denied > 0).then(|| format!("{} {folders} {not}", count(self.denied as u64)))
     }
 
     fn status(&mut self, ui: &mut Ui) {
@@ -482,6 +489,12 @@ impl App {
         let sort = table(ui, "folders", &cols, widths, Some(self.sort), rows.len(), to, |ui, i, cells, r| {
             let (id, deep) = rows[i];
             let (kids, dir) = (!tree.kids(id).is_empty(), tree.node(id).is_dir());
+            if tree.node(id).is(DENIED) && r.hover_pos().is_some_and(|m| mark_place(cells[0]).contains(m)) {
+                r.clone().on_hover_text(t(
+                    "Nicht lesbar: Was darin liegt, fehlt ganz oder teilweise in der Summe.",
+                    "Not readable: all or some of what is in there is missing from the sum.",
+                ));
+            }
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, sel.contains(&id), tree.name(id)));
             paint_row(ui, r, sel.contains(&id), id == cur);
             let x = cells[0].left() + 4.0 + deep as f32 * 16.0;
@@ -1092,6 +1105,11 @@ fn share_cell(ui: &Ui, cell: Rect, part: f64, p: &Pal) {
     );
 }
 
+/// Where the lock or the link stands behind a name.
+fn mark_place(cell: Rect) -> Rect {
+    Rect::from_min_max(pos2(cell.right() - 20.0, cell.top()), cell.max)
+}
+
 fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Color32], weak: Color32) {
     let n = tree.node(id);
     let clip = ui.painter().with_clip_rect(cell);
@@ -1110,8 +1128,9 @@ fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Colo
         None
     };
     if let Some((sign, c)) = mark {
-        end.max.x -= 20.0;
-        clip.text(cell.right_center() - vec2(12.0, 0.0), Align2::CENTER_CENTER, sign, icons(11.0), c);
+        let place = mark_place(cell);
+        end.max.x = place.left();
+        clip.text(place.center() - vec2(2.0, 0.0), Align2::CENTER_CENTER, sign, icons(11.0), c);
     }
     let color = if n.is(HIDDEN) { weak } else { ui.visuals().text_color() };
     text(ui, end, at.x + 20.0, &tree.name(id), color);
@@ -1334,7 +1353,7 @@ pub mod tests {
     }
 
     /// A window with a small tree: a folder with a file, a second copy of it, a locked folder, a junction.
-    fn small(ctx: &egui::Context, path: &str) -> App {
+    pub fn small(ctx: &egui::Context, path: &str) -> App {
         use crate::tree::{DIR, Node, Part, tests::w};
         rust_bausteine::look::set_up(ctx, rust_bausteine::look::Density::Normal);
         let mut app = App::new(ctx, None, Some("x".into()), None);
@@ -1416,6 +1435,35 @@ pub mod tests {
             }
         }
         crate::text::ENGLISH.set(false);
+    }
+
+    #[test]
+    fn a_locked_folder_is_explained() {
+        let ctx = egui::Context::default();
+        let mut app = small(&ctx, "gibt es nicht");
+        let size = vec2(1280.0, 820.0);
+        ctx.all_styles_mut(|s| {
+            (s.interaction.tooltip_delay, s.interaction.show_tooltips_only_when_still) = (0.0, false);
+        });
+        app.denied = 1;
+        texts(&mut app, &ctx, size);
+        let lock = |app: &mut App| {
+            let out = run(app, &ctx, size, Vec::new());
+            let found = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == icon::LOCK_SIMPLE => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            });
+            found.unwrap()
+        };
+        let at = lock(&mut app);
+        for (at, there) in [(at, true), (at - vec2(60.0, 0.0), false)] {
+            for _ in 0..3 {
+                run(&mut app, &ctx, size, vec![egui::Event::PointerMoved(at)]);
+            }
+            let all = texts(&mut app, &ctx, size);
+            assert_eq!(all.iter().any(|t| t.0.starts_with("Nicht lesbar: ")), there, "{all:?}");
+            assert!(all.iter().any(|t| t.0 == "1 Ordner nicht lesbar"), "{all:?}");
+        }
     }
 
     #[test]
