@@ -522,8 +522,6 @@ impl Tui {
             let dir = if self.show == Show::Dups { tree.root } else { self.dir };
             let into = Some(dir).filter(|&d| d != tree.root);
             let path = tree.path_of(dir).display().to_string();
-            // what was read first may be a link by now, and what must stay is only recognized without links
-            let path = if into.is_none() { sys::tidy(&path) } else { path };
             self.scan = Some(scan::start(path, into, || {}));
         }
     }
@@ -575,7 +573,7 @@ impl Tui {
         let inner = frame.inner(f.area());
         f.render_widget(frame, f.area());
         if let Some(s) = self.scan.as_ref().filter(|s| s.into.is_none()) {
-            return progress(f, inner, s);
+            return progress(f, inner, s, &self.drives);
         }
         if let Some(about) = &mut self.about {
             self.high = inner.height as usize;
@@ -922,11 +920,10 @@ fn bar_spans(part: f64, width: usize, color: Color) -> Vec<Span<'static>> {
     vec![full.fg(color), rest.dim()]
 }
 
-fn progress(f: &mut Frame, area: Rect, s: &scan::Job) {
+fn progress(f: &mut Frame, area: Rect, s: &scan::Job, drives: &[Drive]) {
     // only the file table knows how much is still to come; otherwise what is used says it
     let table = s.p.done.load(Relaxed) as f64 / 1000.0;
-    let drive = table == 0.0 && scan::is_drive(&s.path);
-    let used = drive.then(|| sys::space(&s.path)).flatten().map_or(0, |(total, free)| total - free);
+    let used = drives.iter().find(|d| d.path == s.path).map_or(0, |d| d.total.saturating_sub(d.free));
     let done = if table > 0.0 || used == 0 { table } else { part(s.p.bytes.load(Relaxed), used) };
     let mut lines = vec![
         Line::from(harmless(&s.path).bold()),
@@ -1392,6 +1389,8 @@ mod tests {
         settle(&mut s);
         assert!(s.note.contains("woandershin") && now.join("weg.bin").exists());
         press(&mut s, &[KeyCode::Char('r')]);
+        // where it leads is left to the thread that reads, for a drive may not answer
+        assert_eq!(s.scan.as_ref().unwrap().path, s.tree.as_ref().unwrap().path);
         settle(&mut s);
         assert_eq!(s.tree.as_ref().unwrap().path, sys::tidy(now.to_str().unwrap()));
         press(&mut s, &delete);

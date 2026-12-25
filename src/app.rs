@@ -137,6 +137,7 @@ pub struct App {
     pub took: Duration,
     /// total and free bytes of the drive
     pub space: Option<(u64, u64)>,
+    space_rx: Option<mpsc::Receiver<Option<(u64, u64)>>>,
     /// folders the system did not let us look into
     pub denied: usize,
     pub scan: Option<scan::Job>,
@@ -226,6 +227,7 @@ impl App {
             way: Way::Folders,
             took: Duration::ZERO,
             space: None,
+            space_rx: None,
             denied: 0,
             scan: None,
             again: Vec::new(),
@@ -390,7 +392,7 @@ impl App {
 
     fn forget(&mut self) {
         self.stop_dups();
-        (self.tree, self.groups, self.space) = (None, None, None);
+        (self.tree, self.groups, self.space, self.space_rx) = (None, None, None, None);
         self.sel.clear();
         self.open.clear();
         self.rows.clear();
@@ -420,7 +422,6 @@ impl App {
             (Ok((new, way)), None) => {
                 self.forget();
                 self.open.insert(new.root);
-                self.space = sys::space(&s.path);
                 (self.cur, self.anchor, self.tiles.root) = (new.root, new.root, new.root);
                 self.sel.insert(new.root);
                 (self.way, self.took) = (way, took);
@@ -464,7 +465,9 @@ impl App {
         self.types = order;
         self.denied = tree.nodes.par_iter().filter(|n| n.is(DENIED) && !n.is(GONE)).count();
         (self.rows_stale, self.files.stale, self.tiles.stale) = (true, true, true);
-        self.space = sys::space(&tree.path).or(self.space);
+        // a network drive may be gone by now
+        let path = tree.path.clone();
+        self.space_rx = Some(background(ctx, move || sys::space(&path)));
         self.drives_rx = load_drives(ctx, &self.drives);
     }
 
@@ -689,6 +692,10 @@ impl App {
     pub fn collect(&mut self, ctx: &egui::Context) {
         if let Some(d) = self.drives_rx.try_iter().last() {
             self.drives = d;
+        }
+        if let Some(now) = self.space_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            (self.space, self.space_rx) = (now.or(self.space), None);
+            self.tiles.stale |= self.set.free;
         }
         if let Some(r) = self.scan.as_ref().and_then(|s| s.rx.try_recv().ok())
             && let Some(s) = self.scan.take()
@@ -1203,6 +1210,7 @@ mod tests {
         until(&mut app, &|a| a.tree.is_some());
         frame(&mut app, vec![]);
         assert_eq!((app.rows.len(), app.denied), (4, 0));
+        until(&mut app, &|a| a.space.is_some());
         // the largest is the folder, right below the first row
         frame(&mut app, key(Key::ArrowDown, Modifiers::NONE));
         assert_eq!(app.tree.as_ref().unwrap().name(app.cur), "weg");
