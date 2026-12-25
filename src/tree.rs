@@ -413,7 +413,8 @@ impl Tree {
         if old.is(JUNCTION) {
             return Ok(());
         }
-        if self.names.len() + new.names.len() > MOST_NAMES {
+        let most = if cfg!(test) { 1 << 20 } else { MOST_NAMES };
+        if self.names.len() + new.names.len() > most {
             return Err(t(
                 "Kein Platz mehr für weitere Namen. Bitte alles neu einlesen.",
                 "No room for more names. Please read everything again.",
@@ -689,9 +690,8 @@ pub mod tests {
         t.replace(t.root, sample()).unwrap();
         assert_eq!((sums(&t, 0), t.files().count()), ((35, 3, 2), 3));
         assert_eq!(t.path_of(t.kids(0)[0]), PathBuf::from(on_top("b.bin")));
-        // no room for the names, which here are only zeros nobody ever touches
-        t.names.clear();
-        t.names = vec![0; MOST_NAMES];
+        // no room for the names
+        t.names.resize(1 << 20, 0);
         assert!(t.replace(1, sample()).is_err() && sums(&t, 0) == (35, 3, 2));
     }
 

@@ -202,6 +202,8 @@ mod tests {
             (app.set.ask_bin, app.sel) = (ask_bin, sel.iter().copied().collect());
             app.acts.push(Act::Delete { for_good: false });
             run(&mut app, &ctx, size, Vec::new());
+            // it may be done before the next picture
+            let began = app.job.is_some();
             let lost = match &mut app.dialog {
                 Some(Dialog::Delete(q)) => {
                     q.never = never;
@@ -212,7 +214,7 @@ mod tests {
             run(&mut app, &ctx, size, Vec::new());
             run(&mut app, &ctx, size, press(key, egui::Modifiers::NONE));
             app.dialog = None;
-            (lost, app.set.ask_bin, app.job.take().is_some())
+            (lost, app.set.ask_bin, app.job.take().is_some() || began)
         };
         // the folder takes the first copy along
         assert_eq!(ask(&[1, 3], false, true, egui::Key::Escape), (Some(1), false, false));

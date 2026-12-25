@@ -513,7 +513,6 @@ impl App {
         }
         let (query, only, sort) = (self.files.query.clone(), self.files.only, self.files.sort);
         self.files.rx = Some(background(ctx, move || {
-                self.stay_on_row(ctx);
             let q = Query::new(&query);
             let mut ids: Vec<u32> = tree
                 .files()
