@@ -23,7 +23,7 @@ path = "src/main.rs"
 [dependencies]
 blake3 = "1.8"
 eframe = { version = "0.38.1", default-features = false }
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.9", features = ["look", "settings", "update", "window"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", rev = "620f83f365287e81e51d4b383cb34da769029b5f", features = ["look", "settings", "update", "window"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 rayon = "1.12"
