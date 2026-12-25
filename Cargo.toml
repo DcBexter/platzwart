@@ -8,17 +8,9 @@ repository = "https://github.com/DcBexter/platzwart"
 description = "Shows which files and folders take up the most space"
 default-run = "platzwart"
 
-[[bin]]
-name = "platzwart-cli"
-path = "src/cli.rs"
-
-[[bin]]
-name = "platzwart-launcher"
-path = "src/launcher.rs"
-
-[[bin]]
-name = "platzwart"
-path = "src/main.rs"
+[lib]
+# es gibt keine Beispiele in Kommentaren, und die Suche danach dauert länger als alle Tests
+doctest = false
 
 [dependencies]
 blake3 = "1.8"

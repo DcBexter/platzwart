@@ -6,7 +6,7 @@ use rust_bausteine::update::{Program, Settings, TEXTS};
 
 const ABOUT: &str = "Shows which files and folders take up the most space.";
 
-const WINDOW: Program = Program {
+pub const WINDOW: Program = Program {
     name: "Platzwart",
     about: ABOUT,
     repo: env!("CARGO_PKG_REPOSITORY"),
@@ -27,7 +27,7 @@ const WINDOW: Program = Program {
     translate,
 };
 
-const TERMINAL: Program = Program {
+pub const TERMINAL: Program = Program {
     exe: "platzwart-cli.exe",
     in_archive: "bin/platzwart-cli",
     packaged: "/usr/bin/platzwart-cli",
@@ -36,9 +36,6 @@ const TERMINAL: Program = Program {
     terminal: true,
     ..WINDOW
 };
-
-/// This program: the window, or the one for the terminal.
-pub const PROGRAM: Program = if env!("CARGO_BIN_NAME").len() == "platzwart".len() { WINDOW } else { TERMINAL };
 
 fn translate(english: &'static str) -> &'static str {
     if !german() {

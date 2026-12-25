@@ -1,28 +1,11 @@
 //! Platzwart in the terminal: a short list that is printed once, or a view to walk through with the keys (`tui`).
 
-#[allow(dead_code)]
-mod clean;
-mod dups;
-#[cfg(windows)]
-mod mft;
-mod scan;
-#[allow(dead_code)]
-#[cfg_attr(windows, path = "sys_windows.rs")]
-#[cfg_attr(not(windows), path = "sys_linux.rs")]
-mod sys;
-#[allow(dead_code)]
-mod text;
-#[allow(dead_code)]
-mod tree;
 mod tui;
-#[allow(dead_code)]
-mod update;
-#[allow(dead_code)]
-#[cfg_attr(windows, path = "walk_windows.rs")]
-#[cfg_attr(not(windows), path = "walk_linux.rs")]
-mod walk;
 
-use crate::update::PROGRAM;
+use crate::text::{self, bytes, count, decimal, files, reason, t};
+use crate::tree::{DENIED, JUNCTION, Tree};
+use crate::update::{self, TERMINAL};
+use crate::{dups, scan, sys};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -31,8 +14,6 @@ use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use text::{bytes, count, decimal, files, reason, t};
-use tree::{DENIED, JUNCTION, Tree};
 
 /// Which list is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -251,7 +232,7 @@ impl News {
             });
             rx
         });
-        News { found: Some(old.found).filter(|v| rust_bausteine::update::is_newer(v, PROGRAM.version)), rx }
+        News { found: Some(old.found).filter(|v| rust_bausteine::update::is_newer(v, TERMINAL.version)), rx }
     }
 
     /// Takes in the answer, if it comes in this time.
@@ -310,7 +291,7 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
 
 /// The newer version, when there is one.
 fn look() -> Result<Option<String>, String> {
-    Ok(rust_bausteine::update::find_newer_version(&PROGRAM)?.map(|found| found.0))
+    Ok(rust_bausteine::update::find_newer_version(&TERMINAL)?.map(|found| found.0))
 }
 
 /// What is new, for the terminal: without the signs for headings, bold and code.
@@ -327,13 +308,13 @@ fn plain(notes: &str) -> String {
 }
 
 fn install_newest() -> Result<(), String> {
-    let Some((v, notes)) = rust_bausteine::update::find_newer_version(&PROGRAM)? else {
-        println!("Version {} {}", PROGRAM.version, t("ist die neueste.", "is the newest one."));
+    let Some((v, notes)) = rust_bausteine::update::find_newer_version(&TERMINAL)? else {
+        println!("Version {} {}", TERMINAL.version, t("ist die neueste.", "is the newest one."));
         return Ok(());
     };
     println!("{}", plain(&notes));
     println!("{} {v} …", t("Lädt und installiert Version", "Loads and installs version"));
-    rust_bausteine::update::install(&PROGRAM, &v)?;
+    rust_bausteine::update::install(&TERMINAL, &v)?;
     println!("{} {v}.", t("Fertig, Platzwart ist jetzt Version", "Done, Platzwart is now version"));
     Ok(())
 }
@@ -539,7 +520,7 @@ fn run(mut args: Args, window: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-fn main() {
+pub fn main() {
     #[cfg(windows)]
     sys::only_system_libraries();
     let window: Settings = read_json(&settings_file());
@@ -552,7 +533,7 @@ fn main() {
     let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()), only_list);
     // an update asks the new version for this; until it has answered, the one before is still needed
     if asked != Ok(Asked::Version) {
-        rust_bausteine::update::clean_up(&PROGRAM);
+        rust_bausteine::update::clean_up(&TERMINAL);
     }
     let (code, text) = match asked {
         Ok(Asked::Help) => (0, help().into()),

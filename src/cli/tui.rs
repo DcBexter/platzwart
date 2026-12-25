@@ -1,12 +1,13 @@
 //! The view for the terminal: choose a drive, walk through its folders, search, put things into the recycle bin.
 //! It uses the sixteen colours of the terminal, so that it fits light and dark ones.
 
+use super::{News, Settings, Show, bar, compared, entry_name, folder_of, harmless, is_set, largest, part, percent};
+use super::{save_no_update_look, settings_file, so_far, summary};
 use crate::scan::{self, Drive};
 use crate::text::{bytes, count, date, decimal, files, freed_note, t};
 use crate::tree::{DENIED, GONE, NONE, Tree};
-use crate::update::{self, PROGRAM};
-use crate::{News, Settings, Show, bar, clean, dups, entry_name, folder_of, harmless, largest};
-use crate::{compared, is_set, part, percent, save_no_update_look, settings_file, so_far, summary, sys};
+use crate::update::{self, TERMINAL};
+use crate::{clean, dups, sys};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
@@ -174,7 +175,7 @@ impl Tui {
                 Ok(v) => {
                     if v.is_none() {
                         self.note =
-                            format!("Version {} {}", PROGRAM.version, t("ist die neueste.", "is the newest one."));
+                            format!("Version {} {}", TERMINAL.version, t("ist die neueste.", "is the newest one."));
                     }
                     self.news.found = v;
                 }
@@ -428,7 +429,7 @@ impl Tui {
             KeyCode::Char('a' | ' ') => self.switch_look(&settings_file()),
             KeyCode::Char('s') if self.looking.is_none() => {
                 let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || tx.send(crate::look()));
+                std::thread::spawn(move || tx.send(super::look()));
                 self.looking = Some(rx);
             }
             KeyCode::Char('i') if self.news.found.is_some() => (self.install, self.quit) = (true, true),
@@ -975,10 +976,10 @@ fn key_lines(width: usize) -> Vec<Line<'static>> {
 
 fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str, width: usize) -> Vec<Line<'static>> {
     if licence {
-        return PROGRAM.licence.lines().map(|l| Line::from(l.to_string())).collect();
+        return TERMINAL.licence.lines().map(|l| Line::from(l.to_string())).collect();
     }
-    let (repo, version) = (PROGRAM.repo, PROGRAM.version);
-    let say = PROGRAM.translate;
+    let (repo, version) = (TERMINAL.repo, TERMINAL.version);
+    let say = TERMINAL.translate;
     let field = |what: &'static str, text: String| Line::from(vec![format!("{:<16}", say(what)).dim(), text.into()]);
     let state = if looking {
         Line::from(format!("{} …", say("Looking for updates")).yellow())
@@ -998,15 +999,15 @@ fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str,
     ]);
     // what the keys change stands before the list of them, so that it is seen in a low terminal too
     let mut lines =
-        vec![Line::from(vec![PROGRAM.name.cyan().bold(), format!("  Version {version}").into()]), look, state];
+        vec![Line::from(vec![TERMINAL.name.cyan().bold(), format!("  Version {version}").into()]), look, state];
     lines.extend(key_lines(width));
     lines.extend([
         Line::default(),
-        say(PROGRAM.about).into(),
+        say(TERMINAL.about).into(),
         field("Made by", "DcBexter".into()),
         field("Source code", repo.into()),
         field("Report a bug", format!("{repo}/issues")),
-        field("Libraries", format!("{repo}/releases/download/v{version}/{}", PROGRAM.licences)),
+        field("Libraries", format!("{repo}/releases/download/v{version}/{}", TERMINAL.licences)),
         field("Licence", "MIT, Open Source".into()),
         Line::default(),
         say("Everyone may use, change and pass on the program free of charge. There is no warranty.").into(),
@@ -1377,7 +1378,8 @@ mod tests {
         let mut s = Tui::default();
         press(&mut s, &[KeyCode::Char('?')]);
         let p = picture(&mut s);
-        for text in [PROGRAM.version, "[x] Beim Start nach Updates suchen", "DcBexter", "/issues", "MIT, Open Source"] {
+        for text in [TERMINAL.version, "[x] Beim Start nach Updates suchen", "DcBexter", "/issues", "MIT, Open Source"]
+        {
             assert!(p.contains(text), "{text}\n{p}");
         }
         s.switch_look(&file);

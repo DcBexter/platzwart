@@ -15,7 +15,7 @@ ChangesEnvironment=yes
 
 [Files]
 Source: "..\target\release\platzwart-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
-; beide Namen starten {app}\platzwart-cli.exe, siehe src\launcher.rs
+; beide Namen starten {app}\platzwart-cli.exe, siehe src\bin\platzwart-launcher.rs
 Source: "..\target\release\platzwart-launcher.exe"; DestDir: "{app}\bin"; DestName: "platzwart.exe"; Flags: ignoreversion
 Source: "..\target\release\platzwart-launcher.exe"; DestDir: "{app}\bin"; DestName: "platzwart-cli.exe"; Flags: ignoreversion
 

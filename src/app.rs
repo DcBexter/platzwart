@@ -294,7 +294,7 @@ impl App {
             job: None,
             dialog: None,
             fresh_dialog: false,
-            update: rust_bausteine::update::Updater::new(update::PROGRAM),
+            update: rust_bausteine::update::Updater::new(update::WINDOW),
             note: String::new(),
             export: None,
             acts: Vec::new(),
