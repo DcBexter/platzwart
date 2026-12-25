@@ -4,6 +4,7 @@ use crate::look::{self, Query, bytes, freed_note, t};
 use crate::scan::{self, Drive, Way};
 use crate::settings::{self, Settings};
 use crate::sys;
+use crate::text::reason;
 use crate::tree::{DENIED, DIR, GONE, JUNCTION, NONE, Tree};
 use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
@@ -214,9 +215,9 @@ fn why_not_loaded(problem: &Problem) -> String {
 
 impl App {
     pub fn new(ctx: &egui::Context, path: Option<String>, shot: Option<PathBuf>, show: Option<String>) -> App {
-        let (set, problem) = match &shot {
+        let (set, problem, saved) = match &shot {
             // pictures look the same everywhere
-            Some(_) => (Settings { no_update_look: true, ask_admin: false, ..Default::default() }, None),
+            Some(_) => (Settings { no_update_look: true, ask_admin: false, ..Default::default() }, None, Ok(())),
             None => settings::open(&settings::file()),
         };
         let mut app = App {
@@ -269,6 +270,13 @@ impl App {
             let mut text = why_not_loaded(&problem);
             if app.set.no_update_look {
                 text += t("\nDie Suche nach Updates ist aus.", "\nLooking for updates is off.");
+            }
+            if let Err(e) = saved {
+                text += t(
+                    "\nDas ließ sich nicht speichern und gilt nur bis zum nächsten Start:\n",
+                    "\nThis could not be saved and only holds until the next start:\n",
+                );
+                text += &reason(&e);
             }
             app.tell(t("Einstellungen nicht geladen", "Settings not loaded"), text, true);
         }

@@ -497,10 +497,16 @@ fn run(mut args: Args, window: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+fn not_loaded(file: &Path, e: &io::Error, no_look: bool) -> String {
+    let what = t("Einstellungen nicht geladen", "Settings not loaded");
+    let look = if no_look { t(", die Suche nach Updates ist aus", ", looking for updates is off") } else { "" };
+    format!("{what}{look}: {}: {}", harmless(&file.display().to_string()), harmless(&reason(e)))
+}
+
 pub fn main() {
     #[cfg(windows)]
     sys::only_system_libraries();
-    let window = settings::read(&settings::file());
+    let (window, read) = settings::read(&settings::file());
     text::set_german(window.is_german());
     let only_list = !io::stdout().is_terminal() || !io::stdin().is_terminal();
     let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()), only_list);
@@ -511,7 +517,12 @@ pub fn main() {
     let (code, text) = match asked {
         Ok(Asked::Help) => (0, help().into()),
         Ok(Asked::Version) => (0, concat!("platzwart-cli ", env!("CARGO_PKG_VERSION")).into()),
-        Ok(Asked::Run(args)) => run(args, &window).map_or_else(|e| (1, e), |()| (0, String::new())),
+        Ok(Asked::Run(args)) => {
+            if let Err(e) = read {
+                eprintln!("{}", not_loaded(&settings::file(), &e, window.no_update_look));
+            }
+            run(args, &window).map_or_else(|e| (1, e), |()| (0, String::new()))
+        }
         Ok(Asked::Update) => install_newest().map_or_else(|e| (1, e), |()| (0, String::new())),
         Err(e) => (2, format!("{e}\n\n{}", help())),
     };

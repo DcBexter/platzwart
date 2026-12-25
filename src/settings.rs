@@ -3,6 +3,7 @@
 use crate::sys;
 use rust_bausteine::settings::{Problem, load, save};
 use serde::{Deserialize, Serialize};
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -59,29 +60,28 @@ pub fn file() -> PathBuf {
     sys::settings_dir().join("settings.json")
 }
 
-/// For the window: a damaged file is put aside, and it says what was wrong.
-pub fn open(file: &Path) -> (Settings, Option<Problem>) {
+/// For the window: a damaged file is put aside, and it says what was wrong, at last with writing a new one.
+pub fn open(file: &Path) -> (Settings, Option<Problem>, Result<(), Error>) {
     match load::<Settings>(file) {
-        Ok(found) => (found.unwrap_or_default(), None),
+        Ok(found) => (found.unwrap_or_default(), None, Ok(())),
         Err(Problem::Damaged { kept }) => {
             let set = damaged(&std::fs::read(&kept).unwrap_or_default());
-            if set.no_update_look {
-                // the next start would find no file, and look again
-                let _ = save(file, &set);
-            }
-            (set, Some(Problem::Damaged { kept }))
+            // the next start would find no file, and look again
+            let saved = if set.no_update_look { save(file, &set) } else { Ok(()) };
+            (set, Some(Problem::Damaged { kept }), saved)
         }
-        Err(problem) => (damaged(b""), Some(problem)),
+        Err(problem) => (damaged(b""), Some(problem), Ok(())),
     }
 }
 
-/// For the terminal, which leaves the file as it is.
-pub fn read(file: &Path) -> Settings {
-    match std::fs::read(file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| damaged(&bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
-        Err(_) => damaged(b""),
-    }
+/// For the terminal, which leaves the file as it is. It says what was wrong.
+pub fn read(file: &Path) -> (Settings, Result<(), Error>) {
+    let bytes = match std::fs::read(file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return (Settings::default(), Ok(())),
+        Err(e) => return (damaged(b""), Err(e)),
+        Ok(bytes) => bytes,
+    };
+    serde_json::from_slice(&bytes).map_or_else(|e| (damaged(&bytes), Err(e.into())), |set| (set, Ok(())))
 }
 
 /// The defaults, but whoever switched off looking for updates must not find it on again. Where that cannot be told, it
@@ -110,7 +110,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("settings.json");
-        assert!(!read(&file).no_update_look && !open(&file).0.no_update_look);
+        assert!(!read(&file).0.no_update_look && read(&file).1.is_ok() && !open(&file).0.no_update_look);
         for (text, off) in [
             (r#"{"no_update_look":true,"theme":5}"#, true),
             (r#"{"no_update_look":false,"theme":5}"#, false),
@@ -121,16 +121,18 @@ mod tests {
             ("", true),
         ] {
             std::fs::write(&file, text).unwrap();
-            assert_eq!(read(&file).no_update_look, off, "terminal {text}");
-            let (set, problem) = open(&file);
+            let (set, read_it) = read(&file);
+            assert!(set.no_update_look == off && read_it.is_err(), "terminal {text}");
+            let (set, problem, saved) = open(&file);
             assert!(set.no_update_look == off && matches!(problem, Some(Problem::Damaged { .. })), "window {text}");
+            assert!(saved.is_ok());
             // the damaged file is not there any more
-            assert_eq!((open(&file).0.no_update_look, read(&file).no_update_look), (off, off), "next start {text}");
+            assert_eq!((open(&file).0.no_update_look, read(&file).0.no_update_look), (off, off), "next start {text}");
             let _ = std::fs::remove_file(&file);
         }
         // cannot be read at all
         std::fs::create_dir(&file).unwrap();
-        assert!(read(&file).no_update_look && open(&file).0.no_update_look);
+        assert!(read(&file).0.no_update_look && read(&file).1.is_err() && open(&file).0.no_update_look);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
