@@ -159,11 +159,13 @@ pub struct Tree {
 
 /// The files of one folder never lie in the array of another, so each thread may write its own.
 pub struct Shared<T>(pub *mut T);
+// SAFETY: it only gives away values, by `set`, whose callers must see to it that no two threads write to the same place
 unsafe impl<T: Send> Sync for Shared<T> {}
 impl<T> Shared<T> {
     /// # Safety
     /// No two threads may use the same `i`, and it must lie within the array.
     pub unsafe fn set(&self, i: usize, v: T) {
+        // SAFETY: the caller promises that `i` lies within the array and belongs to this thread alone
         unsafe { self.0.add(i).write(v) }
     }
 }

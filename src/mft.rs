@@ -223,6 +223,7 @@ impl<'a> Reader<'a> {
         if h.is_null() {
             return Err(std::io::Error::last_os_error());
         }
+        // SAFETY: it was made just now, is not null, and nothing else closes it
         Ok(Reader { file, done: unsafe { OwnedHandle::from_raw_handle(h) } })
     }
 
