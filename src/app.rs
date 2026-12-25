@@ -411,7 +411,9 @@ impl App {
                 if let Some(tree) = &mut self.tree
                     && !tree.node(id).is(GONE)
                 {
-                    Arc::make_mut(tree).replace(id, new);
+                    if let Err(why) = Arc::make_mut(tree).replace(id, new) {
+                        self.note = why.into();
+                    }
                     self.changed(ctx);
                 }
             }

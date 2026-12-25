@@ -399,12 +399,19 @@ impl Tree {
         }
     }
 
-    /// Puts a fresh scan of folder `id` in the place of what was in it. The old records stay as `GONE`.
-    pub fn replace(&mut self, id: u32, new: Tree) {
+    /// Puts a fresh scan of folder `id` in the place of what was in it. The old records stay as `GONE`, and their names
+    /// take up room until everything is read again: when there is none left, all stays as it was.
+    pub fn replace(&mut self, id: u32, new: Tree) -> Result<(), &'static str> {
         let old = *self.node(id);
-        // what a link leads to belongs elsewhere and may be counted there already, and names need room
-        if old.is(JUNCTION) || self.names.len() + new.names.len() > MOST_NAMES {
-            return;
+        // what a link leads to belongs elsewhere and may be counted there already
+        if old.is(JUNCTION) {
+            return Ok(());
+        }
+        if self.names.len() + new.names.len() > MOST_NAMES {
+            return Err(t(
+                "Kein Platz mehr für weitere Namen. Bitte alles neu einlesen.",
+                "No room for more names. Please read everything again.",
+            ));
         }
         for k in self.kids(id).to_vec() {
             self.each_below(k, &mut |n, exts| drop_node(n, exts));
@@ -451,6 +458,7 @@ impl Tree {
             p.mtime = p.mtime.max(root.mtime);
         }
         self.tidy_lists(self.chain(id));
+        Ok(())
     }
 }
 
@@ -664,16 +672,20 @@ pub mod tests {
         let mut p = Part::default();
         p.add(&w("a"), Node { parent: NONE, flags: DIR, ..Default::default() });
         p.add(&w("new.bin"), Node { parent: 0, size: 100, alloc: 100, ..Default::default() });
-        t.replace(1, Tree::build(p, 0, on_top("a")));
+        t.replace(1, Tree::build(p, 0, on_top("a"))).unwrap();
         assert_eq!(sums(&t, 0), (120, 2, 1));
         assert_eq!(t.kids(0), [1, 2]);
         assert_eq!(t.path_of(t.kids(1)[0]), PathBuf::from(on_top("a/new.bin")));
         assert_eq!(t.exts.iter().find(|e| e.name == ".bin").unwrap().alloc, 120);
         assert_eq!(t.files().count(), 2);
         // everything
-        t.replace(t.root, sample());
+        t.replace(t.root, sample()).unwrap();
         assert_eq!((sums(&t, 0), t.files().count()), ((35, 3, 2), 3));
         assert_eq!(t.path_of(t.kids(0)[0]), PathBuf::from(on_top("b.bin")));
+        // no room for the names, which here are only zeros nobody ever touches
+        t.names.clear();
+        t.names = vec![0; MOST_NAMES];
+        assert!(t.replace(1, sample()).is_err() && sums(&t, 0) == (35, 3, 2));
     }
 
     #[cfg(windows)]

@@ -191,8 +191,11 @@ impl Tui {
         match (r, s.into, &mut self.tree) {
             (Err(e), ..) => self.warn(format!("{e}\n{}", s.path)),
             (Ok((new, _)), Some(id), Some(tree)) => {
-                Arc::make_mut(tree).replace(id, new);
+                let done = Arc::make_mut(tree).replace(id, new);
                 self.new_tree();
+                if let Err(why) = done {
+                    self.warn(why);
+                }
             }
             (Ok((new, _)), ..) => {
                 self.space = sys::space(&s.path).filter(|_| scan::is_drive(&s.path));

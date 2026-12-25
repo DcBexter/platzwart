@@ -268,7 +268,7 @@ mod tests {
         let mut t = read(&dir);
         for (path, mark) in [(hidden, HIDDEN), (link, JUNCTION)] {
             let id = t.kids(t.root).iter().copied().find(|&k| t.path_of(k) == path).unwrap();
-            t.replace(id, read(&path));
+            t.replace(id, read(&path)).unwrap();
             assert!(t.node(id).is(mark), "{path:?}");
             assert_eq!((t.node(t.root).size, t.node(t.root).files), (10_000, 1), "{path:?}");
         }
