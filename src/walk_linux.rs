@@ -112,30 +112,34 @@ impl<'a> Walk<'a> {
         let mut l = self.locals[me].lock().unwrap_or_else(|e| e.into_inner());
         let start = l.part.nodes.len();
         let (mut below, mut links) = (Vec::new(), Vec::new());
-        let mut bytes = 0;
-        match read {
-            Ok(entries) => {
-                for e in entries {
-                    // broken off in the middle: what was found counts, but it is not all
-                    let Ok(e) = e else {
-                        l.denied.push(id);
-                        break;
-                    };
-                    // what vanishes while it is being read is left out
-                    let Ok(m) = e.metadata() else { continue };
-                    let n = self.node(&e, &m, id, dev);
-                    let at = (l.part.nodes.len() - start) as u32;
-                    if n.is_dir() && !n.is(JUNCTION) {
-                        below.push((at, e.path(), m.dev()));
-                    } else if !n.is_dir() && m.nlink() > 1 {
-                        links.push(((m.dev(), m.ino()), at));
+        let (mut bytes, mut whole) = (0, read.is_ok());
+        if let Ok(entries) = read {
+            for e in entries {
+                // broken off in the middle: what was found counts, but it is not all
+                let Ok(e) = e else {
+                    whole = false;
+                    break;
+                };
+                let m = match e.metadata() {
+                    Ok(m) => m,
+                    Err(e) => {
+                        // what vanishes while it is being read is left out
+                        whole &= e.kind() == std::io::ErrorKind::NotFound;
+                        continue;
                     }
-                    bytes += n.alloc;
-                    l.part.add(e.file_name().as_bytes(), n);
+                };
+                let n = self.node(&e, &m, id, dev);
+                let at = (l.part.nodes.len() - start) as u32;
+                if n.is_dir() && !n.is(JUNCTION) {
+                    below.push((at, e.path(), m.dev()));
+                } else if !n.is_dir() && m.nlink() > 1 {
+                    links.push(((m.dev(), m.ino()), at));
                 }
+                bytes += n.alloc;
+                l.part.add(e.file_name().as_bytes(), n);
             }
-            Err(_) => l.denied.push(id),
         }
+        l.denied.extend((!whole).then_some(id));
         let count = l.part.nodes.len() - start;
         if count == 0 {
             return;
@@ -198,6 +202,27 @@ mod tests {
         assert_eq!(t.files().filter(|&i| t.node(i).is(LINK)).count(), 1);
         assert_eq!(t.files().filter(|&i| t.path_of(i) == odd).count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Its list can be read, but not what lies in it.
+    #[test]
+    fn a_folder_that_tells_only_names_has_the_mark() {
+        if crate::sys::is_admin() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("platzwart-namen-{}", std::process::id()));
+        let half = dir.join("halb");
+        std::fs::create_dir_all(&half).unwrap();
+        std::fs::write(half.join("x"), "x").unwrap();
+        let rights = |mode| {
+            std::fs::set_permissions(&half, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        };
+        rights(0o400);
+        let t = folders(dir.to_str().unwrap(), &Default::default());
+        rights(0o700);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let t = t.unwrap();
+        assert!(t.node(t.kids(0)[0]).is(DENIED) && !t.node(0).is(DENIED));
     }
 
     #[test]
