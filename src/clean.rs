@@ -373,6 +373,42 @@ fn recycle(path: &Path) -> Result<(), Error> {
     trash::delete(long_path(path)).map_err(kept)
 }
 
+/// Brings back what went to the recycle bin from these places. For each it says why that did not work, if so.
+pub fn restore(paths: &[PathBuf]) -> Vec<Result<(), String>> {
+    // reading the recycle bin takes a while when it is full, so only once
+    let mut bin = trash::os_limited::list().map_err(|e| reason(&kept(e)));
+    let mut one = |path: &PathBuf| {
+        let items = bin.as_mut().map_err(|e| e.clone())?;
+        let place = as_the_bin_says(path);
+        let same = (0..items.len()).filter(|&i| items[i].original_path() == place);
+        // the same place may have been emptied several times. Linux does not say when, but its note about it does
+        let written = |i: usize| Path::new(&items[i].id).metadata().and_then(|m| m.modified()).ok();
+        let Some(last) = same.max_by_key(|&i| (items[i].time_deleted, written(i))) else {
+            return Err(t("Das liegt nicht mehr im Papierkorb.", "This is no longer in the recycle bin.").into());
+        };
+        trash::os_limited::restore_all([items.swap_remove(last)]).map_err(|e| match e {
+            trash::Error::RestoreCollision { .. } => t(
+                "Dort liegt inzwischen etwas anderes mit diesem Namen. Es ist noch im Papierkorb.",
+                "Something else with this name is there by now. It is still in the recycle bin.",
+            )
+            .into(),
+            e => reason(&kept(e)),
+        })
+    };
+    paths.iter().map(&mut one).collect()
+}
+
+/// The recycle bin knows the place where something really lay, past all links, and names it the usual way.
+fn as_the_bin_says(path: &Path) -> PathBuf {
+    let real = path.parent().and_then(|dir| long_path(dir).canonicalize().ok()).zip(path.file_name());
+    let Some((dir, name)) = real else { return path.into() };
+    let real = dir.join(name);
+    match real.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(plain) if cfg!(windows) => plain.into(),
+        _ => real,
+    }
+}
+
 /// Why something did not go to the recycle bin, where possible in the numbers `reason` knows.
 fn kept(e: trash::Error) -> Error {
     let no_bin = || {
@@ -902,10 +938,23 @@ pub mod tests {
         std::fs::write(dir.join("a.txt"), "a").unwrap();
         let done = delete(&dir, led_to(&dir), &dir, false);
         assert!(done.gone && !dir.exists(), "{:?}", done.error);
-        let mine: Vec<_> = trash::os_limited::list().unwrap().into_iter().filter(|i| dir.ends_with(&i.name)).collect();
-        assert_eq!(mine.len(), 1);
-        trash::os_limited::restore_all(mine).unwrap();
-        assert!(dir.join("a.txt").exists());
+        assert_eq!(restore(std::slice::from_ref(&dir)), [Ok(())]);
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"a");
+        // of several from the same place the last one, and never over something else
+        let file = dir.join("a.txt");
+        for text in ["b", "c"] {
+            // the recycle bin counts in seconds
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            std::fs::write(&file, text).unwrap();
+            assert!(delete(&dir, led_to(&dir), &file, false).gone);
+        }
+        let back = || restore(std::slice::from_ref(&file)).pop().unwrap();
+        assert_eq!((back(), std::fs::read(&file).unwrap()), (Ok(()), b"c".to_vec()));
+        assert!(back().unwrap_err().contains("etwas anderes") && std::fs::read(&file).unwrap() == b"c");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!((back(), std::fs::read(&file).unwrap()), (Ok(()), b"b".to_vec()));
+        std::fs::remove_file(&file).unwrap();
+        assert!(back().unwrap_err().contains("nicht mehr im Papierkorb"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

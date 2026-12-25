@@ -98,7 +98,7 @@ fn what_goes(ui: &mut Ui, tree: &Tree, list: &[u32], high: f32) {
 }
 
 /// The path without as many folders at its beginning as it takes to fit. The name always stays.
-fn end_of(path: &str, fits: impl Fn(&str) -> bool) -> String {
+pub fn end_of(path: &str, fits: impl Fn(&str) -> bool) -> String {
     let ends: Vec<String> =
         path.match_indices(std::path::is_separator).map(|(at, _)| format!("…{}", &path[at..])).collect();
     if ends.is_empty() || fits(path) {

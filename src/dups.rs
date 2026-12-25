@@ -43,6 +43,39 @@ impl Group {
         let keep = self.ids.iter().copied().max_by_key(|&i| (tree.node(i).mtime, std::cmp::Reverse(i)));
         self.ids.iter().copied().filter(move |&i| Some(i) != keep)
     }
+
+    /// The files to mark. One always stays.
+    pub fn marked(&self, tree: &Tree, how: Mark) -> Vec<u32> {
+        match how {
+            Mark::ButNewest => self.all_but_newest(tree).collect(),
+            Mark::ButOldest => {
+                let keep = self.ids.iter().copied().min_by_key(|&i| (tree.node(i).mtime, i));
+                self.ids.iter().copied().filter(|&i| Some(i) != keep).collect()
+            }
+            Mark::In(folder) => {
+                let mut inside = self.ids.clone();
+                inside.retain(|&i| tree.up(i).any(|a| a == folder));
+                if inside.len() < self.ids.len() { inside } else { Vec::new() }
+            }
+        }
+    }
+}
+
+/// Which files of a group are to be marked.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mark {
+    ButNewest,
+    ButOldest,
+    /// those in this folder, when there is a copy outside of it
+    In(u32),
+}
+
+/// A folder with duplicates that have a copy outside of it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Spare {
+    pub folder: u32,
+    pub files: u64,
+    pub size: u64,
 }
 
 /// What is known about files that are all the same lies in the tree and goes along with every change to it: there is no way
@@ -69,6 +102,65 @@ impl Tree {
         self.sort_groups();
     }
 
+    /// The folders where `Mark::In` finds something, the most bytes first.
+    pub fn spare_folders(&self) -> Vec<Spare> {
+        let mut sums: HashMap<u32, (u64, u64)> = HashMap::new();
+        for g in self.groups.iter().flatten() {
+            let mut inside: HashMap<u32, u64> = HashMap::new();
+            for a in g.ids.iter().flat_map(|&i| self.up(i).skip(1)) {
+                *inside.entry(a).or_default() += 1;
+            }
+            for (a, n) in inside.into_iter().filter(|&(_, n)| n < g.ids.len() as u64) {
+                let sum = sums.entry(a).or_default();
+                *sum = (sum.0 + n, sum.1 + n * g.size);
+            }
+        }
+        // a folder that has them all in a single one of its own would only be there twice
+        let twice: HashSet<u32> = sums
+            .iter()
+            .map(|(&a, sum)| (self.node(a).parent, sum))
+            .filter(|(p, sum)| sums.get(p) == Some(sum))
+            .map(|x| x.0)
+            .collect();
+        let all = sums.into_iter().filter(|(a, _)| !twice.contains(a));
+        let mut all: Vec<Spare> = all.map(|(folder, (files, size))| Spare { folder, files, size }).collect();
+        all.sort_by_key(|s| (std::cmp::Reverse(s.size), s.folder));
+        all
+    }
+
+    /// To be called when entries came back: `before` are the groups they were in, and whether these were shown.
+    pub fn rejoin_groups(&mut self, before: &[(Group, bool)]) {
+        let known: HashSet<u32> = self.known().flat_map(|g| g.ids.iter().copied()).collect();
+        let is_back = |i: &u32| !self.node(*i).is(GONE) && !known.contains(i);
+        let mut back: Vec<Vec<u32>> =
+            before.iter().map(|(g, _)| g.ids.iter().copied().filter(is_back).collect()).collect();
+        let was_in: HashMap<u32, usize> =
+            before.iter().enumerate().flat_map(|(at, (g, _))| g.ids.iter().map(move |&i| (i, at))).collect();
+        let searched = self.groups.is_some();
+        let shown = self.groups.take().into_iter().flatten().map(|g| (g, true));
+        let mut all: Vec<(Group, bool)> =
+            shown.chain(std::mem::take(&mut self.unlisted).into_iter().map(|g| (g, false))).collect();
+        // to those that stayed
+        for (g, shown) in &mut all {
+            if let Some(&at) = g.ids.iter().find_map(|i| was_in.get(i))
+                && !back[at].is_empty()
+            {
+                g.ids.append(&mut back[at]);
+                g.ids.sort_unstable();
+                *shown |= before[at].1;
+            }
+        }
+        // or, when none stayed, among themselves
+        let alone = before.iter().zip(back).filter(|(_, ids)| !ids.is_empty());
+        all.extend(alone.map(|((g, shown), ids)| (Group { size: g.size, ids }, *shown)));
+        let (shown, unlisted): (Vec<_>, Vec<_>) =
+            all.into_iter().partition(|(g, shown)| *shown && searched && g.ids.len() > 1);
+        let mut shown: Vec<Group> = shown.into_iter().map(|g| g.0).collect();
+        in_order(&mut shown);
+        self.groups = searched.then_some(shown);
+        self.unlisted = unlisted.into_iter().map(|g| g.0).collect();
+    }
+
     /// To be called when entries were read again.
     pub fn renumber_groups(&mut self) {
         let (mut groups, mut unlisted) = (self.groups.take(), std::mem::take(&mut self.unlisted));
@@ -88,6 +180,11 @@ impl Tree {
         unlisted.retain(|g| !g.ids.is_empty());
         (self.groups, self.unlisted) = (groups, unlisted);
     }
+}
+
+/// What brings the most first.
+fn in_order(groups: &mut [Group]) {
+    groups.sort_by_key(|g| (std::cmp::Reverse(g.spare()), g.ids[0]));
 }
 
 /// Files of a folder that was read again have new numbers. Those that went or are different by now drop out.
@@ -160,7 +257,7 @@ fn find(todo: Vec<(u64, Vec<File>)>, p: &Progress) -> Vec<Group> {
     p.total.fetch_add(sum(&open, u64::MAX), Relaxed);
     let all = done.into_iter().chain(split(open, u64::MAX, p));
     let mut all: Vec<Group> = all.map(|(size, f)| Group { size, ids: f.into_iter().map(|f| f.0).collect() }).collect();
-    all.sort_by_key(|g| (std::cmp::Reverse(g.spare()), g.ids[0]));
+    in_order(&mut all);
     all
 }
 
@@ -241,6 +338,39 @@ mod tests {
         assert_eq!(job.p.read.load(Relaxed), job.p.total.load(Relaxed));
         assert_eq!(start(t, 1000, || {}).rx.recv().unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Desktop ─ Noten (alt, neu), Noten-pdfs ─ Klassik (alt, neu), and one file twice in Noten-pdfs only.
+    #[test]
+    fn marking_by_folder_leaves_a_copy_elsewhere() {
+        use crate::tree::{DIR, NONE, Node, Part, tests::w};
+        let mut part = Part::default();
+        let dir = |parent| Node { parent, flags: DIR, ..Default::default() };
+        let file = |parent, mtime| Node { parent, size: 5, mtime, ..Default::default() };
+        for (name, node) in [
+            ("Desktop", dir(NONE)),
+            ("Noten", dir(0)),
+            ("Noten-pdfs", dir(0)),
+            ("Klassik", dir(2)),
+            ("a", file(1, 1)),
+            ("a", file(3, 2)),
+            ("b", file(1, 7)),
+            ("b", file(3, 7)),
+            ("c", file(3, 1)),
+            ("c", file(3, 2)),
+        ] {
+            part.add(&w(name), node);
+        }
+        let mut tree = Tree::build(part, 0, "x".into());
+        tree.groups = Some([[4, 5], [6, 7], [8, 9]].map(|ids| Group { size: 5, ids: ids.into() }).into());
+        let marked = |how| -> Vec<u32> { tree.groups.iter().flatten().flat_map(|g| g.marked(&tree, how)).collect() };
+        assert_eq!(marked(Mark::ButNewest), [4, 7, 8]);
+        assert_eq!(marked(Mark::ButOldest), [5, 7, 9]);
+        assert_eq!([1, 2, 3].map(|folder| marked(Mark::In(folder))), [[4, 6], [5, 7], [5, 7]]);
+        assert!(marked(Mark::In(0)).is_empty());
+        // neither the one with all copies in it nor the same files twice
+        let folders = tree.spare_folders();
+        assert_eq!(folders, [1, 3].map(|folder| Spare { folder, files: 2, size: 10 }));
     }
 
     #[test]
