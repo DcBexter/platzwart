@@ -1,0 +1,25 @@
+## Neu
+
+- **Sicheres Löschen:** Systemordner bleiben auch dann stehen, wenn man sie neu einliest oder über ein mit `subst` angelegtes Laufwerk oder `C$` öffnet. Unter Linux gilt das auch für die Ordner von Nix, Snap, Flatpak und OSTree.
+- **Duplikate:** Auch das Fenster warnt jetzt, wenn von einer Gruppe keine Datei übrig bliebe. Hat sich eine Datei oder ihre letzte Kopie seit dem Einlesen geändert, bleibt sie stehen.
+- **Löschfrage im Terminal:** Alle Warnungen und Tasten sind auch in kleinen Terminals zu sehen. Reicht der Platz nicht, wird nichts gelöscht.
+- **Nicht lesbare Ordner:** Fenster und Terminal-Liste sagen jetzt, wie viele Ordner in der Summe fehlen.
+- **Tastatur und Vorlesen:** Die Listen im Fenster lassen sich ganz mit der Tastatur bedienen, und es ist zu sehen, wo man gerade ist. Bildschirmvorleser nennen auch Größe, Anteil und Sortierung.
+- **Schmale Fenster:** Kein Knopf wird mehr abgeschnitten. Im Terminal haben Namen mehr Platz, und gekürzte sind an „…“ zu erkennen.
+- **Alle Tasten im Terminal:** Die Taste `?` zeigt sie auf einen Blick.
+- **Netzlaufwerke:** Das Fenster bleibt bedienbar, wenn eines nicht antwortet.
+- **Verknüpfte Ordner:** Ihr Inhalt zählt nach dem neuen Einlesen nicht mehr doppelt.
+- **Für Skripte:** Eine Liste mit `-f` oder `-d` braucht ein Laufwerk oder einen Ordner. Fehlt die Angabe, endet `platzwart-cli` mit einem Fehler (Exit-Code 2), statt die Laufwerke auszugeben.
+
+## New
+
+- **Safe deleting:** System folders also stay when you read them again or open them through a drive made with `subst` or through `C$`. On Linux the same goes for the folders of Nix, Snap, Flatpak and OSTree.
+- **Duplicates:** The window now warns too when no file of a group would be left. If a file or its last copy has changed since it was read, it stays.
+- **Question before deleting in the terminal:** All warnings and keys can be seen in small terminals too. If there is not enough room, nothing is deleted.
+- **Unreadable folders:** The window and the list in the terminal now say how many folders are missing from the sum.
+- **Keyboard and screen readers:** The lists in the window can be used entirely with the keyboard, and you can see where you are. Screen readers also say size, share and order.
+- **Narrow windows:** No button is cut off any more. In the terminal names have more room, and shortened ones end with “…”.
+- **All keys in the terminal:** The key `?` shows them at a glance.
+- **Network drives:** The window keeps responding when one of them does not answer.
+- **Linked folders:** Their contents no longer count twice after reading them again.
+- **For scripts:** A list with `-f` or `-d` needs a drive or folder. Without one, `platzwart-cli` ends with an error (exit code 2) instead of printing the drives.
