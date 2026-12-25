@@ -445,8 +445,9 @@ impl App {
         if tree.node(self.tiles.root).is(GONE) {
             self.tiles.root = tree.root;
         }
-        if let Some(groups) = &mut self.groups {
-            dups::without_gone(tree, groups);
+        // chosen as a copy: without its group nothing would warn that it is the last one
+        for alone in self.groups.as_mut().map_or(Vec::new(), |groups| dups::without_gone(tree, groups)) {
+            self.sel.remove(&alone);
         }
         let mut order: Vec<u32> = (0..tree.exts.len() as u32).filter(|&e| tree.exts[e as usize].files > 0).collect();
         order.sort_by_key(|&e| std::cmp::Reverse((tree.exts[e as usize].alloc, tree.exts[e as usize].files)));
@@ -942,7 +943,10 @@ impl App {
         let Some(tree) = &self.tree else { return };
         let ctx = ctx.clone();
         self.dups = Some(dups::start(tree.clone(), self.set.dup_least, move || ctx.request_repaint()));
-        self.groups = None;
+        // until there are new groups nothing would warn of the last copy
+        for copy in self.groups.take().into_iter().flatten().flat_map(|g| g.ids) {
+            self.sel.remove(&copy);
+        }
         self.save();
     }
 
@@ -1083,6 +1087,54 @@ mod tests {
         let top = crate::tree::tests::TOP;
         assert_eq!(lines[1], format!("\"{top}\";35;35;01.01.1970;3;2"));
         assert_eq!(lines[2], format!("\"{top}b.bin\";20;20;01.01.1970;0;0"));
+    }
+
+    /// Ordner ─ eins, and zwei beside it with the same content. There is no such folder, as the program is told to delete.
+    fn with_copies(ctx: &egui::Context) -> App {
+        use crate::tree::{Node, Part, tests::w};
+        rust_bausteine::look::set_up(ctx, rust_bausteine::look::Density::Normal);
+        let mut app = App::new(ctx, None, Some("x".into()), None);
+        let mut part = Part::default();
+        part.nodes.push(Node { flags: DIR, ..Default::default() });
+        part.add(&w("Ordner"), Node { flags: DIR, ..Default::default() });
+        part.add(&w("eins"), Node { size: 5, alloc: 5, parent: 1, ..Default::default() });
+        part.add(&w("zwei"), Node { size: 5, alloc: 5, ..Default::default() });
+        let nowhere = std::env::temp_dir().join(format!("platzwart-keine-kopien-{}", std::process::id()));
+        app.tree = Some(Arc::new(Tree::build(part, 0, nowhere.display().to_string())));
+        app.groups = Some(vec![dups::Group { size: 5, ids: vec![2, 3] }]);
+        app.set.ask_bin = false;
+        app
+    }
+
+    /// Without the groups nothing warns of the last copy, so what was marked in them must not wait for a Delete.
+    #[test]
+    fn marks_go_with_their_group() {
+        let ctx = egui::Context::default();
+        let mut app = with_copies(&ctx);
+        app.sel = [1, 2, 3].into();
+        app.one(&ctx, Act::FindDups);
+        // the folder was chosen by its name
+        assert_eq!(app.sel, [1].into());
+        app.one(&ctx, Act::StopDups);
+        app.sel.clear();
+        app.one(&ctx, Act::Delete { for_good: false });
+        assert!(app.job.is_none() && app.dialog.is_none());
+
+        // zwei was marked and eins should stay, but is not there any more when its folder is read again
+        let mut app = with_copies(&ctx);
+        app.sel = [0, 3].into();
+        let mut part = crate::tree::Part::default();
+        part.nodes.push(crate::tree::Node { flags: DIR, parent: NONE, ..Default::default() });
+        let job = scan::start("gibt es nicht".into(), Some(1), || {});
+        app.scanned(&ctx, job, (Ok((Tree::build(part, 0, "x".into()), Way::Folders)), Duration::ZERO));
+        assert!(app.sel == [0].into() && app.groups.as_ref().is_some_and(Vec::is_empty));
+
+        // as long as there are two of them, all stays as it was, and the last ones are asked for
+        let mut app = with_copies(&ctx);
+        app.sel = [2, 3].into();
+        app.changed(&ctx);
+        app.one(&ctx, Act::Delete { for_good: false });
+        assert!(app.job.is_none() && matches!(&app.dialog, Some(Dialog::Delete(q)) if q.lost == 1));
     }
 
     /// The whole way through the window without a screen: read, choose, delete, search, find duplicates.

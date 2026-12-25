@@ -52,12 +52,13 @@ pub fn lost(tree: &Tree, groups: &[Group], going: &[u32]) -> usize {
     groups.iter().filter(|g| g.ids.iter().all(goes)).count()
 }
 
-/// Takes out what was deleted. A file that is left alone is no duplicate any more.
-pub fn without_gone(tree: &Tree, groups: &mut Vec<Group>) {
-    for g in groups.iter_mut() {
+/// Takes out what was deleted. A file that is left alone is no duplicate any more; gives back all of these.
+pub fn without_gone(tree: &Tree, groups: &mut Vec<Group>) -> Vec<u32> {
+    let alone = groups.extract_if(.., |g| {
         g.ids.retain(|&i| !tree.node(i).is(GONE));
-    }
-    groups.retain(|g| g.ids.len() > 1);
+        g.ids.len() < 2
+    });
+    alone.flat_map(|g| g.ids).collect()
 }
 
 pub struct Job {
