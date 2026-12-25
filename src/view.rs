@@ -1,7 +1,10 @@
 //! How the main window looks: menu, tool bar, the lists and the map of tiles.
 
 use crate::app::{Act, App, MOST_ROWS, NAME, Settings, Sort, Tab};
-use crate::look::{Pal, bold, bytes, count, date, decimal, files, icon, icons, pal, share_color, step, t, title};
+use crate::look::{
+    Pal, bold, bytes, context_menu, count, date, decimal, files, icon, icons, menu_bar, menu_button, pal, share_color,
+    step, t, title,
+};
 use crate::scan::Drive;
 use crate::scan::Way;
 use crate::sys;
@@ -96,18 +99,18 @@ impl App {
     }
 
     fn menu(&mut self, ui: &mut Ui) {
-        rust_bausteine::look::menu_bar(ui, |ui| {
+        menu_bar(ui, |ui| {
             let loaded = self.tree.is_some() && self.scan.is_none();
             let one = loaded && self.cur != NONE;
-            ui.menu_button(t("Datei", "File"), |ui| self.file_menu(ui, loaded));
+            menu_button(ui, t("Datei", "File"), |ui| self.file_menu(ui, loaded));
             let acts = &mut self.acts;
-            ui.menu_button(t("Bearbeiten", "Edit"), |ui| {
+            menu_button(ui, t("Bearbeiten", "Edit"), |ui| {
                 entry_menu(ui, acts, one, None);
                 ui.separator();
                 item(ui, acts, loaded, t("Dateien suchen", "Search files"), t("Strg+F", "Ctrl+F"), || Act::Search);
             });
-            let changed = ui.menu_button(t("Ansicht", "View"), |ui| view_menu(ui, &mut self.set)).inner == Some(true);
-            ui.menu_button(t("Hilfe", "Help"), |ui| {
+            let changed = menu_button(ui, t("Ansicht", "View"), |ui| view_menu(ui, &mut self.set)).inner == Some(true);
+            menu_button(ui, t("Hilfe", "Help"), |ui| {
                 item(ui, acts, true, t("Nach Updates suchen", "Look for updates"), "", || Act::LookForUpdate);
                 item(ui, acts, true, t("Andere Version installieren …", "Install another version …"), "", || {
                     Act::Versions
@@ -663,7 +666,7 @@ impl App {
             } else if r.clicked() {
                 acts.push(Act::Only(if only == Some(id) { None } else { Some(id) }));
             }
-            r.context_menu(|ui| {
+            context_menu(r, |ui| {
                 item(ui, acts, true, t("Auf der Karte hervorheben", "Highlight on the map"), "", || {
                     Act::Only(Some(id))
                 });
@@ -774,7 +777,7 @@ impl App {
         }
         // also while the mouse is over the menu itself and so over no tile, otherwise it would close at once
         let dir = (self.cur != NONE && tree.node(self.cur).is_dir()).then_some(self.cur);
-        r.context_menu(|ui| entry_menu(ui, &mut self.acts, self.cur != NONE, dir));
+        context_menu(&r, |ui| entry_menu(ui, &mut self.acts, self.cur != NONE, dir));
     }
 
     // ---- the picture for `--screenshot`
@@ -1008,7 +1011,7 @@ fn row_menu(r: &Response, acts: &mut Vec<Act>, sel: &std::collections::BTreeSet<
     if r.secondary_clicked() && !sel.contains(&id) {
         acts.push(Act::Pick(id, egui::Modifiers::NONE));
     }
-    r.context_menu(|ui| entry_menu(ui, acts, true, dir.then_some(id)));
+    context_menu(r, |ui| entry_menu(ui, acts, true, dir.then_some(id)));
 }
 
 fn paint_row(ui: &Ui, r: &Response, chosen: bool, current: bool) {
@@ -1151,7 +1154,7 @@ fn file_row(
     if r.secondary_clicked() && !sel.contains(&id) {
         acts.push(Act::Pick(id, egui::Modifiers::NONE));
     }
-    r.context_menu(|ui| {
+    context_menu(r, |ui| {
         entry_menu(ui, acts, true, None);
         ui.separator();
         item(ui, acts, true, t("Im Ordnerbaum zeigen", "Show in the folder tree"), "", || Act::Reveal(id));
