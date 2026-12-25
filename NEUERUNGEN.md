@@ -1,3 +1,13 @@
+## Neu in 0.13.0
+
+- **Duplikate nur in einem Ordner:** Wer unter „Ordner“ einen Ordner anklickt und dann zu „Duplikate“ wechselt, durchsucht nur diesen. Neu eingelesen wird dafür nichts. Der Knopf nennt den Ordner, daneben steht „Alles durchsuchen“. Es geht auch mit einem Rechtsklick auf den Ordner.
+- **Hinweise neben den Reitern:** Dort steht jetzt, für welche Ordner die Liste gilt. Über gefundenen Duplikaten steht, wo gesucht wurde.
+
+## New in 0.13.0
+
+- **Duplicates in just one folder:** Click a folder under “Folders”, then go to “Duplicates”, and only that folder is searched. Nothing has to be read again. The button names the folder, with “Search everything” beside it. A right click on the folder works too.
+- **Hints beside the tabs:** They now say which folders the list is about. Above the duplicates that were found you can read where they were looked for.
+
 ## Neu in 0.12.0
 
 - **Rückgängig:** Der neue Knopf neben „Papierkorb“ holt zurück, was zuletzt in den Papierkorb kam, auch mehrmals hintereinander. Es geht auch mit Strg+Z. Die Dateien liegen dann wieder an ihrem alten Platz und stehen auch unter „Duplikate“ wieder in ihrer Gruppe. Endgültig Gelöschtes lässt sich nicht zurückholen.
