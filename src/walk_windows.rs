@@ -241,13 +241,7 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     }
     // a share can lead to several drives of the other computer, whose numbers mean nothing to each other
     if own {
-        let mut files = Vec::with_capacity(total);
-        for ((blocks, _), ids) in parts.into_iter().zip(ids) {
-            for (first, range) in blocks {
-                files.extend(ids[range].iter().copied().zip(first as u32..));
-            }
-        }
-        tree::count_once(&mut all.nodes, files);
+        count_links_once(&mut all.nodes, parts.into_iter().map(|p| p.0).zip(ids));
     }
     // Windows lists the file table nowhere, but tells its size, often several GB
     let table = (own && crate::sys::is_drive(path)).then(|| std::fs::metadata(format!("{}\\$MFT", &path[..2])));
@@ -256,6 +250,17 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
         all.add(&name, Node { parent: 0, size: m.len(), alloc: m.len(), flags: HIDDEN, ..Default::default() });
     }
     Ok(Tree::build(all, 0, path.into()))
+}
+
+/// Of each thread, where its entries lie in the whole, and what Windows calls the file of each.
+fn count_links_once(nodes: &mut [Node], found: impl Iterator<Item = (Vec<tree::Block>, Vec<i64>)>) {
+    let mut files = Vec::with_capacity(nodes.len());
+    for (blocks, ids) in found {
+        for (first, range) in blocks {
+            files.extend(ids[range].iter().copied().zip(first as u32..));
+        }
+    }
+    tree::count_once(nodes, files);
 }
 
 impl<'a> Walk<'a> {
