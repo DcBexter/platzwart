@@ -19,8 +19,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 const ROW: f32 = 24.0;
-/// Folders are yellow everywhere.
-const FOLDER_COLOR: Color32 = Color32::from_rgb(232, 176, 60); // look: one of the colours in the list, like those of the types
 /// Width of all tools side by side, in the language that takes more.
 const TOOLS: f32 = 880.0;
 /// Width of the sign that opens a folder.
@@ -1110,6 +1108,12 @@ fn share_cell(ui: &Ui, cell: Rect, part: f64, p: &Pal) {
     );
 }
 
+/// Folders are yellow everywhere, on a light ground a darker one.
+fn folder_color(ui: &Ui) -> Color32 {
+    // look: one of the colours in the list, like those of the types
+    if ui.visuals().dark_mode { Color32::from_rgb(232, 176, 60) } else { Color32::from_rgb(168, 110, 0) }
+}
+
 /// Where the lock or the link stands behind a name.
 fn mark_place(cell: Rect) -> Rect {
     Rect::from_min_max(pos2(cell.right() - 20.0, cell.top()), cell.max)
@@ -1120,7 +1124,7 @@ fn name_cell(ui: &Ui, cell: Rect, at: Pos2, tree: &Tree, id: u32, colors: &[Colo
     let clip = ui.painter().with_clip_rect(cell);
     if n.is_dir() {
         let sign = if n.parent == NONE && crate::scan::is_drive(&tree.path) { icon::HARD_DRIVE } else { icon::FOLDER };
-        clip.text(at + vec2(8.0, 0.0), Align2::CENTER_CENTER, sign, icons(14.0), FOLDER_COLOR);
+        clip.text(at + vec2(8.0, 0.0), Align2::CENTER_CENTER, sign, icons(14.0), folder_color(ui));
     } else if cell.contains(at) {
         swatch(ui, at + vec2(8.0, 0.0), colors.get(n.ext as usize).copied().unwrap_or(pal(ui).weak));
     }
