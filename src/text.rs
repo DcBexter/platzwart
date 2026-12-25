@@ -10,7 +10,17 @@ pub fn set_german(on: bool) {
     GERMAN.store(on || cfg!(test), Relaxed);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// for a test that looks at both languages
+    pub static ENGLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn german() -> bool {
+    #[cfg(test)]
+    if ENGLISH.get() {
+        return false;
+    }
     GERMAN.load(Relaxed)
 }
 
@@ -55,6 +65,11 @@ pub fn count(n: u64) -> String {
 pub fn decimal(v: f64, places: usize) -> String {
     let s = format!("{v:.places$}");
     if german() { s.replace('.', ",") } else { s }
+}
+
+/// 0.571 → 57,1 %
+pub fn percent(part: f64) -> String {
+    format!("{} %", decimal(part * 100.0, 1))
 }
 
 pub fn bytes(n: u64) -> String {

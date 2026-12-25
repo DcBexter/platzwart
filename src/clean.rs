@@ -5,30 +5,67 @@ use crate::text::{reason, t};
 #[cfg(windows)]
 use crate::tree::HIDDEN;
 use crate::tree::Tree;
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 
+/// Of these entries those that may go, the largest first, and the paths of those that must stay, each with the reason.
+pub fn may_go(tree: &Tree, ids: &[u32]) -> (Vec<u32>, Vec<(String, &'static str)>) {
+    let (mut go, mut stay) = (Vec::new(), Vec::new());
+    let protected = protected(tree);
+    for &i in ids {
+        match protected(i) {
+            Some(why) => stay.push((tree.path_of(i).display().to_string(), why)),
+            None => go.push(i),
+        }
+    }
+    go.sort_by_key(|&i| (Reverse(tree.node(i).alloc), i));
+    (go, stay)
+}
+
 /// Says why an entry must stay, or None when it may go.
-pub fn protected(tree: &Tree) -> impl Fn(u32) -> Option<&'static str> {
+fn protected(tree: &Tree) -> impl Fn(u32) -> Option<&'static str> {
     // asked for once: with thousands of entries the list would otherwise be read as often
     #[cfg(not(windows))]
     let mounts = crate::sys::mounts();
     move |id| {
         let path = tree.path_of(id);
-        if id == tree.root && path.parent().is_none() {
-            return Some(t(
-                "Ein ganzes Laufwerk lässt sich hier nicht löschen.",
-                "A whole drive cannot be deleted here.",
-            ));
-        }
-        #[cfg(not(windows))]
-        if let Some(why) = mounted_in(&path, mounts.as_deref()) {
-            return Some(why);
-        }
-        stays(tree, id, &path)
+        let real = really(tree, &path);
+        std::iter::once(path).chain(real).find_map(|path| {
+            if id == tree.root && path.parent().is_none() {
+                return Some(t(
+                    "Ein ganzes Laufwerk lässt sich hier nicht löschen.",
+                    "A whole drive cannot be deleted here.",
+                ));
+            }
+            #[cfg(not(windows))]
+            if let Some(why) = mounted_in(&path, mounts.as_deref()) {
+                return Some(why);
+            }
+            stays(tree, id, &path)
+        })
     }
+}
+
+/// The place an entry was read from, by the letter of its drive: `subst` gives letters to folders, and `C:` can also be
+/// reached over the network, as `\\localhost\c$` or with yet another letter; the folder of Windows also as `\\localhost\ADMIN$`.
+/// Those of another computer count the same.
+// ponytail: what this computer shares by other names, like `\\localhost\Users`, is not recognized; only Windows could tell
+fn really(tree: &Tree, path: &Path) -> Option<PathBuf> {
+    let real = tree.real.as_ref()?.join(path.strip_prefix(&tree.path).ok()?);
+    let text = real.to_string_lossy();
+    let Some(share) = text.strip_prefix(r"\\?\UNC\") else {
+        return Some(text.strip_prefix(r"\\?\").map_or_else(|| real.clone(), PathBuf::from));
+    };
+    let (drive, below) = share.split_once('\\')?.1.split_once('$')?;
+    let below = below.trim_start_matches('\\');
+    if drive.eq_ignore_ascii_case("admin") {
+        return Some(PathBuf::from(std::env::var_os("SystemRoot")?).join(below));
+    }
+    (drive.len() == 1).then(|| format!(r"{drive}:\{below}").into())
 }
 
 /// Deleting goes into everything that is mounted below. When that is not known, nothing is safe.
@@ -46,7 +83,9 @@ fn mounted_in(path: &Path, mounts: Option<&[crate::sys::Mount]>) -> Option<&'sta
 
 #[cfg(windows)]
 fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
-    let name = tree.name(id).to_lowercase();
+    // that of the folder that was read is its whole path
+    let name = if id == tree.root { path.file_name().unwrap_or_default().to_string_lossy() } else { tree.name(id) };
+    let name = name.to_lowercase();
     let on_top = path.parent().is_some_and(|p| p.parent().is_none());
     if on_top && tree.node(id).is(HIDDEN) {
         if name.starts_with("$mft")
@@ -84,6 +123,8 @@ fn needed_by_linux(path: &Path, is_dir: bool, home: Option<PathBuf>) -> bool {
     // these with all that is in them
     let whole = ["/bin", "/boot", "/dev", "/efi", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/run", "/sbin", "/sys"];
     let whole = whole.iter().chain(&["/usr", "/var/lib/dpkg", "/var/lib/rpm", "/var/lib/pacman"]);
+    // systems that lie in one piece, and programs that come with all they need: only their own tools may take them away
+    let whole = whole.chain(&["/nix", "/ostree", "/sysroot", "/snap", "/var/lib/flatpak", "/var/lib/snapd"]);
     if whole.into_iter().any(|w| path.starts_with(w))
         && !(path.starts_with("/usr/local") || path.starts_with("/run/media"))
     {
@@ -173,12 +214,63 @@ pub struct Job {
     pub for_good: bool,
 }
 
-/// Works through the list in a thread of its own. The entries lie in the folder `root`, which led to `real` when it was
-/// read.
-pub fn start(
+/// A file as it was when it was read.
+struct Seen {
+    path: PathBuf,
+    size: u64,
+    mtime: u32,
+}
+
+impl Seen {
+    fn new(tree: &Tree, id: u32) -> Seen {
+        let n = tree.node(id);
+        Seen { path: tree.path_of(id), size: n.size, mtime: n.mtime }
+    }
+
+    fn is_same(&self) -> Result<bool, Error> {
+        let now = long_path(&self.path).symlink_metadata()?;
+        let since_1970 = now.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        Ok((now.len(), since_1970.min(u32::MAX.into())) == (self.size, self.mtime.into()))
+    }
+}
+
+/// An entry that is to go.
+struct Going {
+    id: u32,
+    path: PathBuf,
+    /// what is known to have copies, itself or in it, each file with the copies that stay
+    copies: Vec<(Seen, Arc<[Seen]>)>,
+}
+
+/// Deletes the entries in a thread of its own. Of some files it is known that there are others like them, and the question
+/// before said whether one stays: they, or the folder they lie in, only go while that is still so. Everything else goes,
+/// also when it was written to since.
+pub fn start(tree: &Tree, list: &[u32], for_good: bool, wake: impl Fn() + Send + 'static) -> Job {
+    let mut copies: HashMap<u32, Vec<_>> = list.iter().map(|&i| (i, Vec::new())).collect();
+    for g in tree.known() {
+        let (go, stay): (Vec<u32>, Vec<u32>) =
+            g.ids.iter().partition(|&&i| tree.up(i).any(|a| copies.contains_key(&a)));
+        if go.is_empty() {
+            continue;
+        }
+        let stay: Arc<[Seen]> = stay.into_iter().map(|i| Seen::new(tree, i)).collect();
+        for i in go {
+            for with in tree.up(i) {
+                if let Some(copies) = copies.get_mut(&with) {
+                    copies.push((Seen::new(tree, i), stay.clone()));
+                }
+            }
+        }
+    }
+    let going = |&id: &u32| Going { id, path: tree.path_of(id), copies: copies.remove(&id).unwrap_or_default() };
+    work(tree.path.clone(), tree.real.clone(), list.iter().map(going).collect(), for_good, wake)
+}
+
+/// The entries lie in the folder `root`, which led to `real` when it was read.
+fn work(
     root: String,
     real: Option<PathBuf>,
-    list: Vec<(u32, PathBuf)>,
+    list: Vec<Going>,
     for_good: bool,
     wake: impl Fn() + Send + 'static,
 ) -> Job {
@@ -187,13 +279,19 @@ pub fn start(
     let stop = Arc::new(AtomicBool::new(false));
     let job = Job { rx, at: at.clone(), stop: stop.clone(), count: list.len(), for_good };
     std::thread::spawn(move || {
-        let one = |(id, path): (u32, PathBuf)| {
+        let one = |Going { id, path, copies }: Going| {
             let checked = still_there(Path::new(&root), real.as_deref(), &path);
+            let mut copies = copies.iter().take_while(|_| !stop.load(Relaxed));
+            let checked = checked.and_then(|()| copies.try_for_each(|(file, stay)| still_a_copy(file, stay)));
+            // comparing many files takes a while, and until here nothing of this entry has gone
+            if stop.load(Relaxed) {
+                return None;
+            }
             let refused = checked.is_err();
             let r = checked.and_then(|()| if for_good { remove(&path) } else { recycle(&path) });
             at.fetch_add(1, Relaxed);
             wake();
-            Done {
+            Some(Done {
                 id,
                 // `NotFound` would also be a network that is off
                 gone: !refused
@@ -204,9 +302,9 @@ pub fn start(
                 path,
                 error: r.as_ref().err().map(reason),
                 denied: r.is_err_and(|e| e.kind() == ErrorKind::PermissionDenied),
-            }
+            })
         };
-        let done = list.into_iter().take_while(|_| !stop.load(Relaxed)).map(one).collect();
+        let done = list.into_iter().map_while(one).collect();
         let _ = tx.send(done);
         wake();
     });
@@ -240,6 +338,24 @@ fn still_there(root: &Path, real: Option<&Path>, path: &Path) -> Result<(), Erro
     // the folder may be gone, or the network off
     long_path(root).metadata()?;
     Err(Error::other(t("Der Ordner führt inzwischen woandershin.", "The folder leads somewhere else by now.")))
+}
+
+/// Refuses when this may be the last file with its content by now. `stay` is empty when none was meant to be left.
+fn still_a_copy(file: &Seen, stay: &[Seen]) -> Result<(), Error> {
+    let changed = match file.is_same() {
+        Ok(true) => stay.iter().all(|s| !s.is_same().unwrap_or(false)) && !stay.is_empty(),
+        Ok(false) => true,
+        // deleting says so itself
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    if changed {
+        return Err(Error::other(t(
+            "Eine Datei oder die Kopie, die bleiben soll, hat sich geändert. Bitte alles neu einlesen.",
+            "A file or the copy that should stay has changed. Please read everything again.",
+        )));
+    }
+    Ok(())
 }
 
 fn remove(path: &Path) -> Result<(), Error> {
@@ -318,6 +434,12 @@ pub mod tests {
             "/var",
             "/var/lib",
             "/usr/local",
+            "/nix/store/abc-glibc",
+            "/ostree/repo",
+            "/sysroot/ostree",
+            "/snap/core/1",
+            "/var/lib/flatpak/app",
+            "/var/lib/snapd/snaps/core_1.snap",
         ] {
             assert!(needed(p), "{p}");
         }
@@ -335,6 +457,8 @@ pub mod tests {
             "/var/log/alt.gz",
             "/usr/local/x",
             "/usrx",
+            "/nixos",
+            "/var/lib/docker",
         ] {
             assert!(!needed(p), "{p}");
         }
@@ -404,6 +528,64 @@ pub mod tests {
         }
     }
 
+    /// Which of the entries `names` of a folder must stay, and at last whether that folder itself must. All are hidden.
+    #[cfg(windows)]
+    fn kept_in(path: &str, real: Option<&str>, names: &[&str]) -> Vec<bool> {
+        use crate::tree::{DIR, NONE, Node, Part, tests::w};
+        let mut part = Part::default();
+        let flags = DIR | HIDDEN;
+        part.add(&w("."), Node { parent: NONE, flags, ..Default::default() });
+        for name in names {
+            part.add(&w(name), Node { parent: 0, flags, ..Default::default() });
+        }
+        let mut tree = Tree::build(part, 0, path.into());
+        tree.real = real.map(PathBuf::from);
+        let protected = protected(&tree);
+        (1..=names.len() as u32).chain([0]).map(|id| protected(id).is_some()).collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_windows_manages_stays() {
+        let names = ["Boot", "System Volume Information", "pagefile.sys", "$MFT", "Spiele"];
+        assert_eq!(kept_in(r"Q:\", None, &names), [true, true, true, true, false, true]);
+        // the same names further down belong to someone else
+        assert_eq!(kept_in(r"Q:\Spiele", None, &names), [false; 6]);
+        // the folder itself was read
+        for name in &names[..4] {
+            assert_eq!(kept_in(&format!(r"Q:\{name}"), None, &[]), [true], "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_windows_needs_stays_on_every_way_there() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        let (drive, name) = windows.split_once(":\\").unwrap();
+        let share = format!(r"\\?\UNC\localhost\{drive}$\");
+        let ways = [
+            (format!(r"{drive}:\"), None),
+            // a letter for the drive, made with `subst`
+            (r"Q:\".into(), Some(format!(r"\\?\{drive}:\"))),
+            // the drive over the network, without and with a letter
+            (format!(r"\\localhost\{drive}$"), Some(share.clone())),
+            (r"Q:\".into(), Some(share)),
+        ];
+        // the folder of Windows has a share of its own
+        let admin = Some(r"\\?\UNC\localhost\ADMIN$\");
+        for (path, real) in [(r"\\localhost\ADMIN$", admin), (r"Q:\", admin), (r"Q:\", Some(r"\\?\UNC\ich\admin$"))] {
+            assert_eq!(kept_in(path, real, &["System32", "Temp"]), [true, false, true], "{path} {real:?}");
+        }
+        for (path, real) in ways {
+            assert_eq!(kept_in(&path, real.as_deref(), &[name, "Spiele"]), [true, false, true], "{path} {real:?}");
+        }
+        // a letter for a folder in it
+        assert_eq!(kept_in(r"Q:\", Some(&format!(r"\\?\{windows}")), &["System32", "Temp"]), [true, false, true]);
+        assert_eq!(kept_in(r"Q:\", Some(r"\\?\UNC\nas\daten\"), &[name, "Spiele"]), [false, false, true]);
+        // a drive in a folder of another one
+        assert_eq!(kept_in(r"Q:\Laufwerk", Some(&format!(r"\\?\{drive}:\")), &[]), [true]);
+    }
+
     /// A new folder, by the name the program would read it with.
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("{name}{}", std::process::id()));
@@ -433,8 +615,12 @@ pub mod tests {
         root.canonicalize().ok()
     }
 
+    fn going(id: u32, path: &Path) -> Going {
+        Going { id, path: path.into(), copies: Vec::new() }
+    }
+
     fn delete(root: &Path, real: Option<PathBuf>, path: &Path, for_good: bool) -> Done {
-        let job = start(text(root), real, vec![(1, path.into())], for_good, || {});
+        let job = work(text(root), real, vec![going(1, path)], for_good, || {});
         job.rx.recv().unwrap().pop().unwrap()
     }
 
@@ -528,12 +714,117 @@ pub mod tests {
         rights.set_readonly(true);
         std::fs::set_permissions(&locked, rights).unwrap();
         link(&go.join("link"), &keep);
-        let list = vec![(7, go.clone()), (8, dir.join("fehlt"))];
-        let done = start(text(&dir), led_to(&dir), list, true, || {}).rx.recv().unwrap();
+        let list = vec![going(7, &go), going(8, &dir.join("fehlt"))];
+        let done = work(text(&dir), led_to(&dir), list, true, || {}).rx.recv().unwrap();
         assert!(done[0].gone && done[0].error.is_none() && done[0].id == 7 && !go.exists());
         assert!(done[1].gone && done[1].error.is_some());
         assert!(keep.join("wichtig").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Three files with the same content, one of them in the folder o. Those in `chosen` are to go after `change`. Says
+    /// which are left.
+    fn copies_left(chosen: &[&str], searched: bool, change: impl Fn(&Path)) -> (String, Vec<Done>) {
+        let dir = folder("platzwart-kopien-");
+        std::fs::create_dir(dir.join("o")).unwrap();
+        for name in ["o/a", "b", "c"] {
+            std::fs::write(dir.join(name), "gleicher Inhalt").unwrap();
+        }
+        let mut tree = crate::scan::scan(&text(&dir), false, &Default::default()).unwrap().0;
+        if searched {
+            let found = crate::dups::start(Arc::new(tree.clone()), 1, || {}).rx.recv().unwrap();
+            assert_eq!(found[0].ids.len(), 3);
+            tree.found(found);
+        }
+        change(&dir);
+        let list: Vec<u32> = (1..tree.nodes.len() as u32).filter(|&i| chosen.contains(&&*tree.name(i))).collect();
+        let done = start(&tree, &list, true, || {}).rx.recv().unwrap();
+        let left = ["o/a", "b", "c"].into_iter().filter(|name| dir.join(name).exists());
+        let left = left.map(|name| name.trim_start_matches("o/")).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        (left, done)
+    }
+
+    #[test]
+    fn after_a_stop_nothing_more_goes() {
+        let dir = folder("platzwart-abbruch-");
+        let files = ["a", "b", "c"].map(|name| dir.join(name));
+        for file in &files {
+            std::fs::write(file, "x").unwrap();
+        }
+        let (told, first) = mpsc::channel();
+        let (go_on, wait) = mpsc::channel::<()>();
+        // stands still after the first one until it was told to stop
+        let wake = move || {
+            let _ = told.send(());
+            let _ = wait.recv();
+        };
+        let job = work(text(&dir), led_to(&dir), files.iter().map(|f| going(1, f)).collect(), true, wake);
+        first.recv().unwrap();
+        job.stop.store(true, Relaxed);
+        drop(go_on);
+        let done = job.rx.recv().unwrap();
+        assert!(done.len() == 1 && done[0].gone && job.at.load(Relaxed) == 1);
+        assert_eq!(files.each_ref().map(|f| f.exists()), [false, true, true]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Comparing all files of a large folder takes a while, and until it is over nothing of the folder has gone.
+    #[test]
+    fn a_stop_counts_while_copies_are_compared() {
+        let dir = folder("platzwart-vergleich-");
+        for name in ["zuerst", "weg", "bleibt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let tree = crate::scan::scan(&text(&dir), false, &Default::default()).unwrap().0;
+        let seen = |name: &str| Seen::new(&tree, (1..4).find(|&i| tree.name(i) == name).unwrap());
+        let stay: Arc<[Seen]> = [seen("bleibt")].into();
+        let mut large = going(2, &dir.join("weg"));
+        large.copies = (0..10_000).map(|_| (seen("weg"), stay.clone())).collect();
+        let (told, first) = mpsc::channel();
+        let list = vec![going(1, &dir.join("zuerst")), large];
+        let job = work(text(&dir), led_to(&dir), list, true, move || _ = told.send(()));
+        first.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        job.stop.store(true, Relaxed);
+        let done = job.rx.recv().unwrap();
+        assert!(done.len() == 1 && done[0].gone && dir.join("weg").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_what_is_still_a_copy_goes() {
+        let write = |name: &'static str| move |dir: &Path| std::fs::write(dir.join(name), "neu").unwrap();
+        // changed, but as long as before
+        let touch = |name: &'static str| {
+            move |dir: &Path| {
+                let file = std::fs::File::options().write(true).open(dir.join(name)).unwrap();
+                file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(9)).unwrap();
+            }
+        };
+        let gone = |name: &'static str| move |dir: &Path| std::fs::remove_file(dir.join(name)).unwrap();
+        // the file itself, the folder it lies in, and both at once
+        for a in [&["a", "b"][..], &["o", "b"], &["o", "a", "b"]] {
+            assert_eq!(copies_left(a, true, |_| ()).0, "c", "{a:?}");
+            for (left, done) in [copies_left(a, true, write("o/a")), copies_left(a, true, touch("o/a"))] {
+                assert_eq!(left, "ac", "{a:?}");
+                for refused in done.iter().filter(|d| !d.path.ends_with("b")) {
+                    assert!(refused.whole && !refused.gone);
+                    assert!(refused.error.as_ref().unwrap().contains("hat sich geändert"));
+                }
+            }
+            // the one that should stay
+            assert_eq!(copies_left(a, true, write("c")).0, "abc", "{a:?}");
+            assert_eq!(copies_left(a, true, gone("c")).0, "ab", "{a:?}");
+            // none was meant to stay
+            assert_eq!(copies_left(&[a, &["c"]].concat(), true, |_| ()).0, "", "{a:?}");
+            // gone already is not changed
+            assert_eq!(copies_left(a, true, gone("o/a")).0, "c", "{a:?}");
+            // chosen by its name, not as a copy
+            assert_eq!(copies_left(a, false, write("o/a")).0, "c", "{a:?}");
+        }
+        // one that stays is enough
+        assert_eq!(copies_left(&["o"], true, write("c")).0, "bc");
     }
 
     #[cfg(windows)]

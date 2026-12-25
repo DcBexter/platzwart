@@ -2,15 +2,16 @@
 
 use crate::look::{self, Query, bytes, freed_note, t};
 use crate::scan::{self, Drive, Way};
+use crate::settings::{self, Settings};
 use crate::sys;
-use crate::tree::{DIR, GONE, NONE, Tree};
+use crate::text::reason;
+use crate::tree::{DENIED, DIR, GONE, JUNCTION, NONE, Tree};
 use crate::treemap::{self, FREE, Map};
 use crate::{clean, dups, update};
 use eframe::egui::{self, Color32, Key, Modifiers};
 use rayon::prelude::*;
-use rust_bausteine::settings::{self, Problem};
+use rust_bausteine::settings::{Problem, save};
 use rust_bausteine::update::Event;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
@@ -20,49 +21,6 @@ use std::time::Duration;
 pub const NAME: &str = "Platzwart";
 /// More rows than anyone scrolls through; the search finds the others.
 pub const MOST_ROWS: usize = 100_000;
-
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(default)]
-pub struct Settings {
-    /// "", "de" or "en"
-    pub language: String,
-    /// "", "dark" or "light"
-    pub theme: String,
-    pub types: bool,
-    pub map: bool,
-    pub names: bool,
-    pub free: bool,
-    /// ask Windows for administrator rights before reading a whole NTFS drive
-    pub ask_admin: bool,
-    pub ask_bin: bool,
-    /// the same as `update.off`, for the terminal and for versions before 0.4.0
-    pub no_update_look: bool,
-    #[serde(flatten)]
-    pub update: rust_bausteine::update::Settings,
-    pub dup_least: u64,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            language: String::new(),
-            theme: String::new(),
-            types: true,
-            map: true,
-            names: true,
-            free: false,
-            ask_admin: true,
-            ask_bin: true,
-            no_update_look: false,
-            update: Default::default(),
-            dup_least: 1 << 20,
-        }
-    }
-}
-
-fn settings_file() -> PathBuf {
-    sys::settings_dir().join("settings.json")
-}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -84,6 +42,8 @@ pub enum Act {
     /// select it and show it in the tree
     Reveal(u32),
     Toggle(u32),
+    /// the keyboard has come to this row of a list
+    Reach(u32),
     Open,
     Show,
     CopyPath,
@@ -110,8 +70,20 @@ pub enum Act {
 }
 
 pub enum Dialog {
-    Delete { list: Vec<u32>, stays: Vec<(String, &'static str)>, for_good: bool },
+    Delete(Question),
     Text { title: String, lines: Vec<String>, bad: bool },
+}
+
+/// What is asked before deleting.
+#[derive(Default)]
+pub struct Question {
+    pub list: Vec<u32>,
+    pub stays: Vec<(String, &'static str)>,
+    /// of so many groups of duplicates no file would be left
+    pub lost: usize,
+    pub for_good: bool,
+    /// not to ask again for the recycle bin; counts only with a yes
+    pub never: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -131,7 +103,7 @@ pub struct Files {
     pub sort: Sort,
     pub focus: bool,
     rx: Option<mpsc::Receiver<(Vec<u32>, usize, u64)>>,
-    stale: bool,
+    pub stale: bool,
 }
 
 impl Default for Sort {
@@ -166,6 +138,9 @@ pub struct App {
     pub took: Duration,
     /// total and free bytes of the drive
     pub space: Option<(u64, u64)>,
+    space_rx: Option<mpsc::Receiver<Option<(u64, u64)>>>,
+    /// folders the system did not let us look into
+    pub denied: usize,
     pub scan: Option<scan::Job>,
     /// folders of the tree that are read again after this scan
     again: Vec<u32>,
@@ -185,11 +160,10 @@ pub struct App {
     pub colors: Vec<Color32>,
     pub types: Vec<u32>,
     pub dups: Option<dups::Job>,
-    pub groups: Option<Vec<dups::Group>>,
     pub job: Option<clean::Job>,
     pub dialog: Option<Dialog>,
-    /// a dialog that has just appeared takes the keyboard
-    pub fresh_dialog: bool,
+    /// the dialog has taken the keyboard from a row of the list, and gives it back
+    pub from_row: bool,
     pub update: rust_bausteine::update::Updater,
     pub note: String,
     export: Option<mpsc::Receiver<Result<PathBuf, String>>>,
@@ -220,15 +194,29 @@ pub fn icon_image() -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([png.width() as usize, png.height() as usize], &png)
 }
 
+fn why_not_loaded(problem: &Problem) -> String {
+    match problem {
+        Problem::Damaged { kept } => format!(
+            "{}\n{}",
+            t("Sie waren beschädigt. Die alte Datei liegt jetzt hier:", "They were damaged. The old file is now here:"),
+            kept.display()
+        ),
+        Problem::Unreadable(e) => format!(
+            "{}\n{e}",
+            t(
+                "Bis zum nächsten Start gelten die Standardwerte, Änderungen werden nicht gespeichert.",
+                "The defaults apply until the next start, changes are not saved."
+            )
+        ),
+    }
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, path: Option<String>, shot: Option<PathBuf>, show: Option<String>) -> App {
-        let (set, problem) = match &shot {
+        let (set, problem, saved) = match &shot {
             // pictures look the same everywhere
-            Some(_) => (Settings { no_update_look: true, ask_admin: false, ..Default::default() }, None),
-            None => match settings::load::<Settings>(&settings_file()) {
-                Ok(found) => (found.unwrap_or_default(), None),
-                Err(problem) => (Settings::default(), Some(problem)),
-            },
+            Some(_) => (Settings { no_update_look: true, ask_admin: false, ..Default::default() }, None, Ok(())),
+            None => settings::open(&settings::file()),
         };
         let mut app = App {
             set,
@@ -239,6 +227,8 @@ impl App {
             way: Way::Folders,
             took: Duration::ZERO,
             space: None,
+            space_rx: None,
+            denied: 0,
             scan: None,
             again: Vec::new(),
             tab: Tab::Folders,
@@ -256,11 +246,10 @@ impl App {
             colors: Vec::new(),
             types: Vec::new(),
             dups: None,
-            groups: None,
             job: None,
             dialog: None,
-            fresh_dialog: false,
-            update: rust_bausteine::update::Updater::new(update::PROGRAM),
+            from_row: false,
+            update: rust_bausteine::update::Updater::new(update::WINDOW),
             note: String::new(),
             export: None,
             acts: Vec::new(),
@@ -275,23 +264,17 @@ impl App {
         };
         app.apply(ctx);
         if let Some(problem) = problem {
-            let text = match problem {
-                Problem::Damaged { kept } => format!(
-                    "{}\n{}",
-                    t(
-                        "Sie waren beschädigt. Die alte Datei liegt jetzt hier:",
-                        "They were damaged. The old file is now here:"
-                    ),
-                    kept.display()
-                ),
-                Problem::Unreadable(e) => format!(
-                    "{}\n{e}",
-                    t(
-                        "Bis zum nächsten Start gelten die Standardwerte, Änderungen werden nicht gespeichert.",
-                        "The defaults apply until the next start, changes are not saved."
-                    )
-                ),
-            };
+            let mut text = why_not_loaded(&problem);
+            if app.set.no_update_look {
+                text += t("\nDie Suche nach Updates ist aus.", "\nLooking for updates is off.");
+            }
+            if let Err(e) = saved {
+                text += t(
+                    "\nDas ließ sich nicht speichern und gilt nur bis zum nächsten Start:\n",
+                    "\nThis could not be saved and only holds until the next start:\n",
+                );
+                text += &reason(&e);
+            }
             app.tell(t("Einstellungen nicht geladen", "Settings not loaded"), text, true);
         }
         app.set.update.off = app.set.no_update_look;
@@ -301,37 +284,38 @@ impl App {
         }
         // several at once: `light,about`
         for show in show.iter().flat_map(|show| show.split(',')) {
-            match show {
-                "about" => app.update.open_about(),
-                "update" => {
-                    app.set.update.found = "9.9.9".into();
-                    app.set.update.notes =
-                        "## Neu in 9.9.9\n- **Suche:** findet jetzt auch Ordner\n- Behebt kleine Fehler".into();
-                    app.update.open_newer();
-                }
-                "files" => app.tab = Tab::Files,
-                "dups" => app.tab = Tab::Dups,
-                "dark" => {
-                    app.set.theme = "dark".into();
-                    app.apply(ctx);
-                }
-                "light" => {
-                    app.set.theme = "light".into();
-                    app.apply(ctx);
-                }
-                _ => {}
-            }
+            app.show(ctx, show);
         }
         app
     }
 
+    /// One of the things `--show` names, for pictures.
+    fn show(&mut self, ctx: &egui::Context, what: &str) {
+        match what {
+            "about" => self.update.open_about(),
+            "update" => {
+                self.set.update.found = "9.9.9".into();
+                self.set.update.notes =
+                    "## Neu in 9.9.9\n- **Suche:** findet jetzt auch Ordner\n- Behebt kleine Fehler".into();
+                self.update.open_newer();
+            }
+            "files" => self.tab = Tab::Files,
+            "dups" => self.tab = Tab::Dups,
+            "dark" => {
+                self.set.theme = "dark".into();
+                self.apply(ctx);
+            }
+            "light" => {
+                self.set.theme = "light".into();
+                self.apply(ctx);
+            }
+            _ => {}
+        }
+    }
+
     /// Language and colours as in the settings.
     pub fn apply(&mut self, ctx: &egui::Context) {
-        look::set_german(match &*self.set.language {
-            "de" => true,
-            "en" => false,
-            _ => sys::german(),
-        });
+        look::set_german(self.set.is_german());
         ctx.set_theme(match &*self.set.theme {
             "dark" => egui::ThemePreference::Dark,
             "light" => egui::ThemePreference::Light,
@@ -344,14 +328,13 @@ impl App {
         if self.shot.is_some() {
             return;
         }
-        if let Err(e) = settings::save(&settings_file(), &self.set) {
+        if let Err(e) = save(&settings::file(), &self.set) {
             self.note = format!("{}: {e}", t("Einstellungen nicht gespeichert", "Settings not saved"));
         }
     }
 
     pub fn dialog(&mut self, d: Dialog) {
         self.dialog = Some(d);
-        self.fresh_dialog = true;
     }
 
     pub fn tell(&mut self, title: &str, text: impl Into<String>, bad: bool) {
@@ -375,7 +358,8 @@ impl App {
     }
 
     fn begin(&mut self, ctx: &egui::Context, path: String) {
-        let path = sys::tidy(&path);
+        // where it leads is left to the thread that reads: a drive may not answer
+        let path = sys::plain(&path);
         let ask = sys::CAN_ELEVATE && !self.admin && self.set.ask_admin && scan::is_drive(&path);
         let ask = ask && self.drive_of(&path).is_some_and(|d| d.wants_admin());
         if ask && sys::start_as_admin(Some(&path)) {
@@ -413,7 +397,7 @@ impl App {
 
     fn forget(&mut self) {
         self.stop_dups();
-        (self.tree, self.groups, self.space) = (None, None, None);
+        (self.tree, self.space, self.space_rx) = (None, None, None);
         self.sel.clear();
         self.open.clear();
         self.rows.clear();
@@ -434,14 +418,15 @@ impl App {
                 if let Some(tree) = &mut self.tree
                     && !tree.node(id).is(GONE)
                 {
-                    Arc::make_mut(tree).replace(id, new);
+                    if let Err(why) = Arc::make_mut(tree).replace(id, new) {
+                        self.note = why.into();
+                    }
                     self.changed(ctx);
                 }
             }
             (Ok((new, way)), None) => {
                 self.forget();
                 self.open.insert(new.root);
-                self.space = sys::space(&s.path);
                 (self.cur, self.anchor, self.tiles.root) = (new.root, new.root, new.root);
                 self.sel.insert(new.root);
                 (self.way, self.took) = (way, took);
@@ -469,12 +454,6 @@ impl App {
         if tree.node(self.tiles.root).is(GONE) {
             self.tiles.root = tree.root;
         }
-        if let Some(g) = &mut self.groups {
-            for g in g.iter_mut() {
-                g.ids.retain(|&i| !tree.node(i).is(GONE));
-            }
-            g.retain(|g| g.ids.len() > 1);
-        }
         let mut order: Vec<u32> = (0..tree.exts.len() as u32).filter(|&e| tree.exts[e as usize].files > 0).collect();
         order.sort_by_key(|&e| std::cmp::Reverse((tree.exts[e as usize].alloc, tree.exts[e as usize].files)));
         let last = look::TYPES[look::TYPES.len() - 1];
@@ -485,8 +464,11 @@ impl App {
             self.colors[e as usize] = c;
         }
         self.types = order;
+        self.denied = tree.nodes.par_iter().filter(|n| n.is(DENIED) && !n.is(GONE)).count();
         (self.rows_stale, self.files.stale, self.tiles.stale) = (true, true, true);
-        self.space = sys::space(&tree.path).or(self.space);
+        // a network drive may be gone by now
+        let path = tree.path.clone();
+        self.space_rx = Some(background(ctx, move || sys::space(&path)));
         self.drives_rx = load_drives(ctx, &self.drives);
     }
 
@@ -519,6 +501,7 @@ impl App {
             // after a deletion the list may still name what is gone
             if !self.files.stale {
                 (self.files.ids, self.files.found, self.files.alloc) = r;
+                self.stay_on_row(ctx);
             }
         }
         let Some(tree) = self.tree.clone() else { return };
@@ -542,10 +525,6 @@ impl App {
         }));
     }
 
-    pub fn files_changed(&mut self) {
-        self.files.stale = true;
-    }
-
     // ---- choosing
 
     /// The rows of the list in front, for choosing from one to another with Shift.
@@ -553,7 +532,10 @@ impl App {
         match self.tab {
             Tab::Folders => self.rows.iter().map(|r| r.0).collect(),
             Tab::Files => self.files.ids.clone(),
-            Tab::Dups => self.groups.iter().flatten().flat_map(|g| g.ids.iter().copied()).collect(),
+            Tab::Dups => {
+                let groups = self.tree.iter().flat_map(|t| &t.groups).flatten();
+                groups.flat_map(|g| g.ids.iter().copied()).collect()
+            }
         }
     }
 
@@ -590,6 +572,26 @@ impl App {
         self.scroll_to_cur = true;
     }
 
+    /// What is no longer in the list is not chosen any more, and the row nearest to it is the current one.
+    fn leave_rows(&mut self, before: &[u32]) {
+        let shown: HashSet<u32> = self.shown().into_iter().collect();
+        for i in before.iter().filter(|i| !shown.contains(i)) {
+            self.sel.remove(i);
+        }
+        if let Some(at) = before.iter().position(|&i| i == self.cur) {
+            let (above, below) = before.split_at(at);
+            let near = below.iter().chain(above.iter().rev()).copied().find(|i| shown.contains(i)).unwrap_or(NONE);
+            if near != self.cur {
+                (self.cur, self.anchor) = (near, near);
+            }
+        }
+    }
+
+    /// When the keyboard is on a row, it goes to the current one, wherever that is by now.
+    pub fn stay_on_row(&mut self, ctx: &egui::Context) {
+        self.scroll_to_cur |= crate::view::on_row(ctx);
+    }
+
     /// The chosen entries without those that lie in another chosen one.
     pub fn chosen(&self) -> Vec<u32> {
         let Some(tree) = &self.tree else { return Vec::new() };
@@ -610,23 +612,16 @@ impl App {
         if self.busy() {
             return;
         }
-        let (mut list, mut stays) = (Vec::new(), Vec::new());
-        let protected = clean::protected(&tree);
-        for i in self.chosen() {
-            match protected(i) {
-                Some(why) => stays.push((tree.path_of(i).display().to_string(), why)),
-                None => list.push(i),
-            }
-        }
+        let (list, stays) = clean::may_go(&tree, &self.chosen());
         if list.is_empty() {
             if let Some((path, why)) = stays.into_iter().next() {
                 self.tell(t("Bleibt besser stehen", "Better left alone"), format!("{path}\n{why}"), false);
             }
             return;
         }
-        if for_good || self.set.ask_bin || !stays.is_empty() {
-            list.sort_by_key(|&i| std::cmp::Reverse(tree.node(i).alloc));
-            self.dialog(Dialog::Delete { list, stays, for_good });
+        let lost = tree.lost(&list);
+        if for_good || self.set.ask_bin || !stays.is_empty() || lost > 0 {
+            self.dialog(Dialog::Delete(Question { list, stays, lost, for_good, never: !self.set.ask_bin }));
         } else {
             self.delete(ctx, list, false);
         }
@@ -634,19 +629,19 @@ impl App {
 
     pub fn delete(&mut self, ctx: &egui::Context, list: Vec<u32>, for_good: bool) {
         let Some(tree) = &self.tree else { return };
-        let list = list.into_iter().map(|i| (i, tree.path_of(i))).collect();
         let ctx = ctx.clone();
-        self.job =
-            Some(clean::start(tree.path.clone(), tree.real.clone(), list, for_good, move || ctx.request_repaint()));
+        self.job = Some(clean::start(tree, &list, for_good, move || ctx.request_repaint()));
     }
 
     fn deleted(&mut self, ctx: &egui::Context, done: Vec<clean::Done>, for_good: bool) {
+        let mut rows = self.shown();
+        let below = rows.split_off(rows.iter().position(|&i| i == self.cur).unwrap_or(rows.len()));
         let Some(tree) = &mut self.tree else { return };
         let tree = Arc::make_mut(tree);
-        // the row that moves up takes the place of the deleted one
         let ids: HashSet<u32> = done.iter().map(|d| d.id).collect();
-        let below = self.rows.iter().map(|r| r.0).skip_while(|&i| i != self.cur);
-        let next = below.into_iter().find(|&i| !tree.up(i).any(|a| ids.contains(&a)));
+        let stays = |i: &u32| !tree.up(*i).any(|a| ids.contains(&a));
+        let (below, above): (Vec<u32>, Vec<u32>) =
+            (below.into_iter().filter(stays).collect(), rows.into_iter().rev().filter(stays).collect());
         let (mut gone, mut freed, mut bad, mut again) = (Vec::new(), 0, Vec::new(), Vec::new());
         let denied = done.iter().any(|d| d.denied);
         for d in done {
@@ -666,9 +661,18 @@ impl App {
         tree.remove(&gone);
         self.sel.clear();
         self.changed(ctx);
-        if let Some(i) = next.filter(|_| self.tab == Tab::Folders) {
-            self.pick(i, Modifiers::NONE);
+        // the row that moves up takes the place of the deleted one
+        if self.tab == Tab::Folders {
+            if let Some(&i) = below.first() {
+                self.pick(i, Modifiers::NONE);
+            }
+        } else if self.cur == NONE {
+            // in the other lists only the keyboard goes there, and nothing is chosen that nobody chose
+            let shown: HashSet<u32> = self.shown().into_iter().collect();
+            self.cur = below.into_iter().chain(above).find(|i| shown.contains(i)).unwrap_or(NONE);
+            self.anchor = self.cur;
         }
+        self.stay_on_row(ctx);
         if !gone.is_empty() {
             self.note = freed_note(gone.len() as u64, freed, for_good);
         }
@@ -723,6 +727,11 @@ impl App {
         if let Some(d) = self.drives_rx.try_iter().last() {
             self.drives = d;
         }
+        if let Some(now) = self.space_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            let before = self.space;
+            (self.space, self.space_rx) = (now.or(before), None);
+            self.tiles.stale |= self.set.free && self.space != before;
+        }
         if let Some(r) = self.scan.as_ref().and_then(|s| s.rx.try_recv().ok())
             && let Some(s) = self.scan.take()
         {
@@ -734,9 +743,15 @@ impl App {
             self.deleted(ctx, done, j.for_good);
         }
         if let Some(g) = self.dups.as_ref().and_then(|d| d.rx.try_recv().ok()) {
-            (self.dups, self.groups) = (None, Some(g));
-            // something may have been deleted while the search ran
-            self.changed(ctx);
+            self.dups = None;
+            let before = self.shown();
+            if let Some(tree) = &mut self.tree {
+                Arc::make_mut(tree).found(g);
+            }
+            if self.tab == Tab::Dups {
+                self.leave_rows(&before);
+            }
+            self.stay_on_row(ctx);
         }
         if let Some(r) = self.export.as_ref().and_then(|e| e.try_recv().ok()) {
             self.export = None;
@@ -754,30 +769,41 @@ impl App {
         if self.dialog.is_some() || self.update.is_open() || self.tree.is_none() || self.scan.is_some() {
             return;
         }
-        let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        if hit(Modifiers::COMMAND, Key::F) {
+        if hit(ctx, Modifiers::COMMAND, Key::F) {
             self.acts.push(Act::Search);
         }
-        if hit(Modifiers::NONE, Key::F5) {
+        if hit(ctx, Modifiers::NONE, Key::F5) {
             self.acts.push(Act::Rescan);
         }
-        if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+        self.list_keys(ctx);
+    }
+
+    /// The keys for what is chosen, unless a button or a menu has the keyboard.
+    fn list_keys(&mut self, ctx: &egui::Context) {
+        let focus = ctx.memory(|m| m.focused());
+        let on_row = crate::view::on_row(ctx);
+        if focus.is_some() && !on_row || egui::Popup::is_any_open(ctx) {
             return;
         }
-        if hit(Modifiers::SHIFT, Key::Delete) {
+        let arrows = [Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight];
+        if on_row && ctx.input(|i| arrows.iter().any(|&k| i.key_pressed(k))) {
+            // they move the choice, and the keyboard goes along with it
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        if hit(ctx, Modifiers::SHIFT, Key::Delete) {
             self.acts.push(Act::Delete { for_good: true });
-        } else if hit(Modifiers::NONE, Key::Delete) {
+        } else if hit(ctx, Modifiers::NONE, Key::Delete) {
             self.acts.push(Act::Delete { for_good: false });
         }
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
             self.acts.push(Act::CopyPath);
         }
-        if hit(Modifiers::ALT, Key::Enter) {
+        if hit(ctx, Modifiers::ALT, Key::Enter) {
             self.acts.push(Act::Properties);
-        } else if hit(Modifiers::NONE, Key::Enter) {
+        } else if hit(ctx, Modifiers::NONE, Key::Enter) {
             self.enter();
         }
-        if hit(Modifiers::NONE, Key::Backspace) {
+        if hit(ctx, Modifiers::NONE, Key::Backspace) {
             self.acts.push(Act::ZoomOut);
         }
         self.move_by_keys(ctx);
@@ -819,10 +845,10 @@ impl App {
         if self.tab != Tab::Folders {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+        if hit(ctx, Modifiers::NONE, Key::ArrowRight) {
             self.go_in();
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+        if hit(ctx, Modifiers::NONE, Key::ArrowLeft) {
             self.go_out();
         }
     }
@@ -888,6 +914,9 @@ impl App {
                 }
                 self.rows_stale = true;
             }
+            // what is chosen must be what the keyboard is on
+            Act::Reach(_) if self.shown().contains(&self.cur) => self.scroll_to_cur = true,
+            Act::Reach(id) => self.pick(id, Modifiers::NONE),
             Act::Open => self.in_explorer(sys::open),
             Act::Show => self.in_explorer(sys::show),
             Act::CopyPath => self.copy_path(ctx),
@@ -931,6 +960,10 @@ impl App {
         if id == tree.root {
             return self.begin(ctx, tree.path.clone());
         }
+        // what lies behind a junction would count twice
+        if tree.node(id).is(JUNCTION) {
+            return;
+        }
         self.note.clear();
         self.read_again(ctx, vec![id]);
     }
@@ -965,15 +998,14 @@ impl App {
         let Some(tree) = &self.tree else { return };
         let ctx = ctx.clone();
         self.dups = Some(dups::start(tree.clone(), self.set.dup_least, move || ctx.request_repaint()));
-        self.groups = None;
         self.save();
     }
 
     /// Of each group all but the newest file.
     fn mark_spare(&mut self) {
-        let (Some(tree), Some(groups)) = (&self.tree, &self.groups) else { return };
+        let Some(tree) = &self.tree else { return };
         self.sel.clear();
-        for g in groups {
+        for g in tree.groups.iter().flatten() {
             self.sel.extend(g.all_but_newest(tree));
         }
         self.cur = self.sel.first().copied().unwrap_or(NONE);
@@ -1043,6 +1075,10 @@ impl App {
     }
 }
 
+fn hit(ctx: &egui::Context, m: Modifiers, k: Key) -> bool {
+    ctx.input_mut(|i| i.consume_key(m, k))
+}
+
 fn write_csv(tree: &Tree, mut out: impl std::io::Write) -> std::io::Result<()> {
     // Excel takes the semicolon in German and needs the mark at the start for umlauts
     let sep = t(";", ",");
@@ -1108,6 +1144,175 @@ mod tests {
         assert_eq!(lines[2], format!("\"{top}b.bin\";20;20;01.01.1970;0;0"));
     }
 
+    /// Ordner ─ eins, and zwei beside it with the same content. There is no such folder, as the program is told to delete.
+    fn with_copies(ctx: &egui::Context) -> App {
+        use crate::tree::{Node, Part, tests::w};
+        rust_bausteine::look::set_up(ctx, rust_bausteine::look::Density::Normal);
+        let mut app = App::new(ctx, None, Some("x".into()), None);
+        let mut part = Part::default();
+        part.nodes.push(Node { flags: DIR, ..Default::default() });
+        part.add(&w("Ordner"), Node { flags: DIR, ..Default::default() });
+        part.add(&w("eins"), Node { size: 5, alloc: 5, parent: 1, ..Default::default() });
+        part.add(&w("zwei"), Node { size: 5, alloc: 5, ..Default::default() });
+        let nowhere = std::env::temp_dir().join(format!("platzwart-keine-kopien-{}", std::process::id()));
+        let mut tree = Tree::build(part, 0, nowhere.display().to_string());
+        tree.groups = Some(vec![dups::Group { size: 5, ids: vec![2, 3] }]);
+        app.tree = Some(Arc::new(tree));
+        app.set.ask_bin = false;
+        app
+    }
+
+    fn id(app: &App, name: &str) -> u32 {
+        let tree = app.tree.as_ref().unwrap();
+        (0..tree.nodes.len() as u32).find(|&i| !tree.node(i).is(GONE) && tree.name(i) == name).unwrap()
+    }
+
+    fn settle(app: &mut App, ctx: &egui::Context) {
+        while app.busy() || app.dups.is_some() {
+            std::thread::sleep(Duration::from_millis(1));
+            app.collect(ctx);
+        }
+    }
+
+    fn search(app: &mut App, ctx: &egui::Context, least: u64) {
+        app.set.dup_least = least;
+        app.one(ctx, Act::FindDups);
+    }
+
+    fn read(app: &mut App, ctx: &egui::Context, folder: &str) {
+        app.one(ctx, Act::RescanFolder(id(app, folder)));
+    }
+
+    fn delete(app: &mut App, ctx: &egui::Context, names: &[&str]) {
+        app.delete(ctx, names.iter().map(|name| id(app, name)).collect(), true);
+    }
+
+    /// Whatever happened since files alike were found, as long as this is the same tree: the last ones do not go without a
+    /// question, in no list, and after a yes they do.
+    #[test]
+    fn the_last_copy_is_never_forgotten() {
+        type Step = fn(&mut App, &egui::Context);
+        // a step that is not the last may end or not before the next one begins
+        let steps: [(&str, &[Step]); 13] = [
+            ("nothing", &[]),
+            ("a search runs", &[|app, ctx| search(app, ctx, 1)]),
+            ("a search is stopped", &[|app, ctx| search(app, ctx, 1), |app, ctx| app.one(ctx, Act::StopDups)]),
+            ("a search ends", &[|app, ctx| search(app, ctx, 1), settle]),
+            ("a search for larger files ends", &[|app, ctx| search(app, ctx, 1 << 20), settle]),
+            ("a folder is read again", &[|app, ctx| read(app, ctx, "eins"), settle]),
+            (
+                "one after the other is",
+                &[|app, ctx| read(app, ctx, "eins"), settle, |app, ctx| read(app, ctx, "zwei"), settle],
+            ),
+            (
+                "read again during a search",
+                &[|app, ctx| search(app, ctx, 1), |app, ctx| read(app, ctx, "eins"), settle],
+            ),
+            (
+                "a copy goes during a search",
+                &[|app, ctx| search(app, ctx, 1), |app, ctx| delete(app, ctx, &["a"]), settle],
+            ),
+            (
+                "one after the other goes",
+                &[|app, ctx| delete(app, ctx, &["a"]), settle, |app, ctx| delete(app, ctx, &["c"]), settle],
+            ),
+            ("a folder and a file go", &[|app, ctx| delete(app, ctx, &["eins", "c"]), settle]),
+            (
+                "deleting is stopped",
+                &[|app, ctx| delete(app, ctx, &["a", "c"]), |app, ctx| app.one(ctx, Act::StopDelete), settle],
+            ),
+            (
+                "a folder went only in part",
+                &[
+                    |app, ctx| {
+                        let (id, error) = (id(app, "eins"), Some("x".into()));
+                        let path = app.tree.as_ref().unwrap().path_of(id);
+                        let part = clean::Done { id, path, error, whole: false, denied: false, gone: false };
+                        app.deleted(ctx, vec![part], true);
+                    },
+                    settle,
+                ],
+            ),
+        ];
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("platzwart-letzte-{}", std::process::id()));
+        for (what, steps) in steps {
+            let _ = std::fs::remove_dir_all(&dir);
+            for (folder, file) in [("eins", "a"), ("zwei", "b"), (".", "c")] {
+                std::fs::create_dir_all(dir.join(folder)).unwrap();
+                std::fs::write(dir.join(folder).join(file), "gleich").unwrap();
+            }
+            let mut app = with_copies(&ctx);
+            app.tree = Some(Arc::new(scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap().0));
+            search(&mut app, &ctx, 1);
+            settle(&mut app, &ctx);
+            for step in steps {
+                step(&mut app, &ctx);
+            }
+            let left = |app: &App| -> Vec<u32> {
+                let tree = app.tree.as_ref().unwrap();
+                (0..tree.nodes.len() as u32).filter(|&i| !tree.node(i).is(GONE | DIR)).collect()
+            };
+            let files = left(&app);
+            assert!(!files.is_empty(), "{what}");
+            let tree = app.tree.clone().unwrap();
+            let folders = files.iter().map(|&i| if tree.name(i) == "c" { i } else { tree.node(i).parent });
+            for (tab, sel) in [Tab::Folders, Tab::Files, Tab::Dups].into_iter().flat_map(|tab| {
+                [files.clone(), folders.clone().collect(), files.iter().copied().chain(folders.clone()).collect()]
+                    .map(|sel| (tab, sel))
+            }) {
+                (app.tab, app.sel, app.dialog) = (tab, sel.into_iter().collect(), None);
+                app.one(&ctx, Act::Delete { for_good: false });
+                let asks = matches!(&app.dialog, Some(Dialog::Delete(q)) if q.lost == 1);
+                assert!(asks && app.job.is_none(), "{what}: {tab:?} {:?}", app.sel);
+            }
+            let Some(Dialog::Delete(q)) = app.dialog.take() else { unreachable!() };
+            app.delete(&ctx, q.list, true);
+            settle(&mut app, &ctx);
+            assert!(left(&app).is_empty() && !dir.join("c").exists() && !dir.join("zwei").exists(), "{what}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_comes_too_late_or_finds_no_room() {
+        let ctx = egui::Context::default();
+        let mut app = with_copies(&ctx);
+        let mut part = crate::tree::Part::default();
+        part.nodes.push(crate::tree::Node { flags: DIR, ..Default::default() });
+        part.names.resize(1 << 20, 0);
+        app.tree = Some(Arc::new(Tree::build(part, 0, "x".into())));
+        let job = scan::start("gibt es nicht".into(), Some(0), || {});
+        app.scanned(&ctx, job, (Ok((crate::tree::tests::sample(), Way::Folders)), Duration::ZERO));
+        assert!(app.note.contains("Kein Platz mehr") && app.tree.as_ref().unwrap().nodes.len() == 1);
+        // how full the drive before was
+        let (tx, rx) = mpsc::channel();
+        app.space_rx = Some(rx);
+        app.one(&ctx, Act::Home);
+        let _ = tx.send(Some((2, 1)));
+        app.collect(&ctx);
+        assert!(app.space.is_none());
+    }
+
+    /// Only then Windows can be asked for rights, and with a quote in the path never.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_is_known_however_it_is_written() {
+        let ctx = egui::Context::default();
+        let mut app = with_copies(&ctx);
+        for path in ["q:", "q:/", "Q:\"", " \"Q:\\\" "] {
+            app.one(&ctx, Act::Scan(path.into()));
+            assert_eq!(app.scan.as_ref().unwrap().path, "Q:\\", "{path}");
+        }
+        app.one(&ctx, Act::Scan("\"D:/a b\"".into()));
+        assert_eq!(app.scan.as_ref().unwrap().path, "D:\\a b");
+        // with more rights the program starts in another folder
+        app.one(&ctx, Act::Scan("gibt es nicht".into()));
+        let whole = std::env::current_dir().unwrap().join("gibt es nicht");
+        assert_eq!(app.scan.as_ref().unwrap().path, whole.display().to_string());
+        app.stop_scan();
+    }
+
     /// The whole way through the window without a screen: read, choose, delete, search, find duplicates.
     #[test]
     fn a_session() {
@@ -1148,7 +1353,8 @@ mod tests {
         };
         until(&mut app, &|a| a.tree.is_some());
         frame(&mut app, vec![]);
-        assert_eq!(app.rows.len(), 4);
+        assert_eq!((app.rows.len(), app.denied), (4, 0));
+        until(&mut app, &|a| a.space.is_some());
         // the largest is the folder, right below the first row
         frame(&mut app, key(Key::ArrowDown, Modifiers::NONE));
         assert_eq!(app.tree.as_ref().unwrap().name(app.cur), "weg");
@@ -1179,8 +1385,7 @@ mod tests {
         app.acts.push(Act::Pick(weg, Modifiers::NONE));
         frame(&mut app, vec![]);
         frame(&mut app, key(Key::Delete, Modifiers::SHIFT));
-        let asks =
-            |app: &App| matches!(&app.dialog, Some(Dialog::Delete { list, for_good: true, .. }) if list.len() == 1);
+        let asks = |app: &App| matches!(&app.dialog, Some(Dialog::Delete(q)) if q.for_good && q.list.len() == 1);
         assert!(asks(&app));
         // a folder that cannot be read again does not take the question away
         let failed = scan::start("gibt es nicht".into(), Some(weg), || {});
@@ -1201,7 +1406,7 @@ mod tests {
         until(&mut app, &|a| a.files.found == 1);
         app.tab = Tab::Dups;
         app.acts.push(Act::FindDups);
-        until(&mut app, &|a| a.groups.as_ref().is_some_and(|g| g.len() == 1));
+        until(&mut app, &|a| a.tree.as_ref().unwrap().groups.as_ref().is_some_and(|g| g.len() == 1));
         app.acts.push(Act::MarkSpare);
         frame(&mut app, vec![]);
         assert_eq!(app.sel.len(), 1);

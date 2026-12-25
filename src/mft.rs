@@ -223,6 +223,7 @@ impl<'a> Reader<'a> {
         if h.is_null() {
             return Err(std::io::Error::last_os_error());
         }
+        // SAFETY: it was made just now, is not null, and nothing else closes it
         Ok(Reader { file, done: unsafe { OwnedHandle::from_raw_handle(h) } })
     }
 
@@ -504,7 +505,7 @@ fn join(mut pieces: Vec<Piece>, records: usize, path: String) -> Result<Tree, St
         parts.push((vec![(numbers.len(), 0..p.records.len())], p.part));
         numbers.extend(p.records);
     }
-    let mut all = crate::tree::gather(numbers.len(), parts);
+    let mut all = crate::tree::gather(numbers.len(), &mut parts)?;
     let mut place = vec![NONE; records];
     for (i, (&r, _)) in numbers.iter().zip(&all.nodes).enumerate().filter(|(_, (_, n))| !n.is(LINK)) {
         place[r as usize] = i as u32;

@@ -66,6 +66,8 @@ pub fn start(path: String, into: Option<u32>, wake: impl Fn() + Send + 'static) 
     let (tx, rx) = mpsc::channel();
     let job = Job { path: path.clone(), p: p.clone(), since, rx, into };
     std::thread::spawn(move || {
+        // here and not before: a network drive that is gone answers only after a long time
+        let path = if into.is_none() { sys::tidy(&path) } else { path };
         let r = scan(&path, into.is_none() && sys::is_admin(), &p);
         let _ = tx.send((r, since.elapsed()));
         wake();
@@ -185,6 +187,7 @@ fn believable(found: u64, space: Option<(u64, u64)>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::{HIDDEN, JUNCTION};
     use rayon::iter::ParallelIterator;
 
     #[cfg(windows)]
@@ -214,19 +217,23 @@ mod tests {
             free,
             local: path == "C",
         };
+        let list = |all: Vec<Drive>| {
+            let all: Vec<String> = all.iter().map(|d| format!("{}{}", d.path, d.free)).collect();
+            all.join(" ")
+        };
         let look = |known: &[Drive]| {
-            // Y answers late, X not in time, Z at once
-            let far = [("X", 60_000), ("Y", 300), ("Z", 0)].map(|(path, wait)| {
+            // each list that is shown lets the next one answer: first Z, then Y, and X has nothing to say
+            let (go, turns): (Vec<_>, Vec<_>) = (0..3).map(|_| mpsc::channel()).unzip();
+            let far = ["X", "Y", "Z"].into_iter().zip(turns.into_iter().rev()).map(|(path, turn)| {
                 let answer = drive(path, 2);
-                (path.to_string(), move || {
-                    std::thread::sleep(Duration::from_millis(wait));
-                    Some(answer)
-                })
+                (path.to_string(), move || turn.recv().ok().filter(|_| answer.path != "X").map(|()| answer))
             });
             let shown = std::cell::RefCell::new(Vec::new());
-            add_far(vec![drive("C", 2)], far.into(), known, Duration::from_secs(1), |all| {
-                let all: Vec<String> = all.iter().map(|d| format!("{}{}", d.path, d.free)).collect();
-                shown.borrow_mut().push(all.join(" "));
+            add_far(vec![drive("C", 2)], far.collect(), known, Duration::from_secs(60), |all| {
+                if let Some(next) = go.get(shown.borrow().len()) {
+                    next.send(()).unwrap();
+                }
+                shown.borrow_mut().push(list(all));
             });
             shown.into_inner()
         };
@@ -234,6 +241,112 @@ mod tests {
         // this computer is up to date at once, the others stay until they have answered or the time is over
         let known = [drive("C", 1), drive("X", 1), drive("Y", 1), drive("Z", 1), drive("W", 1)];
         assert_eq!(look(&known), ["C2 X1 Y1 Z1", "C2 X1 Y1 Z2", "C2 X1 Y2 Z2", "C2 Y2 Z2"]);
+        // one that does not answer at all is given up after the time
+        let silent = || {
+            std::thread::sleep(Duration::from_secs(600));
+            None
+        };
+        let shown = std::cell::RefCell::new(Vec::new());
+        add_far(vec![drive("C", 2)], vec![("X".into(), silent)], &known, Duration::from_millis(50), |all| {
+            shown.borrow_mut().push(list(all));
+        });
+        assert_eq!(shown.into_inner(), ["C2 X1", "C2"]);
+    }
+
+    /// What marks a folder must not get lost when it alone is read again.
+    #[test]
+    fn reading_again_keeps_the_marks() {
+        let dir = std::env::temp_dir().join(format!("platzwart-marken-{}", std::process::id()));
+        let (hidden, link) = (dir.join(".versteckt"), dir.join("zeiger"));
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::create_dir_all(dir.join("ziel")).unwrap();
+        std::fs::write(dir.join("ziel").join("x"), vec![1; 10_000]).unwrap();
+        crate::clean::tests::link(&link, &dir.join("ziel"));
+        #[cfg(windows)]
+        assert!(std::process::Command::new("attrib").arg("+h").arg(&hidden).status().unwrap().success());
+        let read = |path: &std::path::Path| scan(path.to_str().unwrap(), false, &Progress::default()).unwrap().0;
+        // a symbolic link is a file as long as the path in it, a junction is a folder without a length
+        let own = if cfg!(windows) { (0, 0) } else { (link.symlink_metadata().unwrap().len(), 1) };
+        let whole = (10_000 + own.0, 1 + own.1);
+        let mut t = read(&dir);
+        assert_eq!((t.node(t.root).size, t.node(t.root).files), whole);
+        for (path, mark) in [(hidden, HIDDEN), (link, JUNCTION)] {
+            let id = t.kids(t.root).iter().copied().find(|&k| t.path_of(k) == path).unwrap();
+            t.replace(id, read(&path)).unwrap();
+            assert!(t.node(id).is(mark), "{path:?}");
+            assert_eq!((t.node(t.root).size, t.node(t.root).files), whole, "{path:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn lock(folder: &std::path::Path, on: bool) {
+        #[cfg(windows)]
+        {
+            let args = if on { ["/deny", "*S-1-1-0:F"] } else { ["/remove:d", "*S-1-1-0"] };
+            assert!(std::process::Command::new("icacls").arg(folder).args(args).output().unwrap().status.success());
+        }
+        #[cfg(not(windows))]
+        {
+            let rights = std::os::unix::fs::PermissionsExt::from_mode(if on { 0 } else { 0o755 });
+            std::fs::set_permissions(folder, rights).unwrap();
+        }
+    }
+
+    /// The folders get new numbers after the walk, and the mark must go along.
+    #[test]
+    fn the_folder_that_is_locked_has_the_mark() {
+        // nothing is locked for an administrator
+        if sys::is_admin() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("platzwart-zu-{}", std::process::id()));
+        for i in 0..40 {
+            std::fs::create_dir_all(dir.join(format!("{i}")).join("innen").join("tief")).unwrap();
+        }
+        let locked = dir.join("20").join("innen");
+        lock(&locked, true);
+        let read = || {
+            let t = scan(dir.to_str().unwrap(), false, &Progress::default()).unwrap().0;
+            let marked = (0..t.nodes.len() as u32).filter(|&i| t.node(i).is(crate::tree::DENIED));
+            marked.map(|i| t.path_of(i)).collect::<Vec<_>>()
+        };
+        let found: Vec<_> = (0..10).map(|_| read()).collect();
+        lock(&locked, false);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.iter().all(|marked| *marked == [locked.clone()]), "{found:?}");
+    }
+
+    /// Whichever thread is faster: files alike keep their order, and the same name of a file is the one that counts.
+    #[test]
+    fn finds_the_same_each_time() {
+        let dir = std::env::temp_dir().join(format!("platzwart-gleich-{}", std::process::id()));
+        for d in 0..40 {
+            let sub = dir.join(format!("{}", d % 7)).join(format!("{d}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("x"), [1; 5000]).unwrap();
+            if d > 0 {
+                std::fs::hard_link(dir.join("0").join("0").join("x"), sub.join("y")).unwrap();
+            }
+        }
+        std::fs::hard_link(dir.join("0").join("0").join("x"), dir.join("oben")).unwrap();
+        let read = || {
+            let t = scan(dir.to_str().unwrap(), false, &Progress::default()).unwrap().0;
+            let mut all = vec![t.root];
+            let mut at = 0;
+            while let Some(&i) = all.get(at) {
+                all.extend(t.kids(i));
+                at += 1;
+            }
+            all.sort();
+            all.into_iter().map(|i| (t.path_of(i), t.node(i).alloc, t.node(i).flags)).collect::<Vec<_>>()
+        };
+        let first = read();
+        let counted = |name: &str| first.iter().any(|(path, alloc, _)| *path == dir.join(name) && *alloc > 0);
+        assert!(counted("oben") && counted("0"));
+        for _ in 0..20 {
+            assert_eq!(read(), first);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

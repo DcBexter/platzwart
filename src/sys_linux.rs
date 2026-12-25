@@ -164,6 +164,11 @@ pub fn is_drive(path: &str) -> bool {
     path == "/" || ROOTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| r == path)
 }
 
+/// Here a name may hold any sign, so a path means what it says.
+pub fn plain(path: &str) -> String {
+    path.into()
+}
+
 /// A path as a person or another program gives it, the way the rest of the program wants it: whole and without links,
 /// so that what must not be deleted is recognized.
 pub fn tidy(path: &str) -> String {

@@ -1,12 +1,11 @@
-//! Reads folder by folder under Windows, with as many threads as the processor has.
+//! Reads folder by folder under Windows, with several threads.
 
 use crate::scan::Progress;
 use crate::text::reason;
-use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, LINK, Node, Part, Tree};
-use rayon::slice::ParallelSliceMut;
+use crate::tree::{self, DENIED, DIR, HIDDEN, JUNCTION, Node, Part, Tree};
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -197,7 +196,8 @@ thread_local! {
 pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     let root = long_path(Path::new(path));
     // a file can be opened like a folder and would look like one that is locked
-    if root.metadata().map_err(|e| reason(&e))?.is_file() {
+    let what = root.metadata().map_err(|e| reason(&e))?;
+    if what.is_file() {
         return Err(reason(&std::io::ErrorKind::NotADirectory.into()));
     }
     let open = OpenOptions::new()
@@ -207,7 +207,10 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
         .map_err(|e| reason(&e))?;
     let (ntfs, own, cluster) = volume_of(path);
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-    let threads = if spinning(path) { 4 } else { cpus.clamp(4, 64) };
+    // Measured with 32: from 12 on they only wait for each other within Windows. What is far away or no NTFS was not
+    // measured, and an answer over the network takes longer than any such waiting.
+    let most = if own { 12 } else { 64 };
+    let threads = if spinning(path) { 4 } else { cpus.clamp(4, most) };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;
     let w =
         Walk { p, next: AtomicU32::new(1), locals: (0..threads).map(|_| Default::default()).collect(), ntfs, cluster };
@@ -216,28 +219,29 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
     if p.stop.load(Relaxed) {
         return Err("stopped".into());
     }
-    let mut parts = Vec::new();
-    let mut denied = Vec::new();
-    let mut ids = Vec::new();
+    let (mut parts, mut denied, mut ids) = (Vec::new(), Vec::new(), Vec::new());
     for l in w.locals {
         let l = l.into_inner().unwrap_or_else(|e| e.into_inner());
         denied.extend(l.denied);
-        // a share can lead to several drives of the other computer, whose numbers mean nothing to each other
-        for (first, range) in l.blocks.iter().filter(|_| own) {
-            ids.extend(l.ids[range.clone()].iter().zip(*first..).map(|(&id, at)| (id, at)));
-        }
+        ids.push(l.ids);
         parts.push((l.blocks, l.part));
     }
-    let mut all = tree::gather(w.next.into_inner() as usize, parts);
+    let total = w.next.into_inner() as usize;
+    let place = tree::by_folder(total, &mut parts);
+    let mut all = tree::gather(total, &mut parts)?;
     all.nodes[0].flags = DIR;
-    for d in denied {
-        all.nodes[d as usize].flags |= DENIED;
+    // Windows hides the top of each drive, which says nothing
+    if Path::new(path).parent().is_some()
+        && what.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+    {
+        all.nodes[0].flags |= HIDDEN;
     }
-    ids.par_sort_unstable();
-    for (_, at) in ids.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| w[1]) {
-        let n = &mut all.nodes[at];
-        n.flags |= LINK;
-        n.alloc = 0;
+    for d in denied {
+        all.nodes[place[d as usize] as usize].flags |= DENIED;
+    }
+    // a share can lead to several drives of the other computer, whose numbers mean nothing to each other
+    if own {
+        count_links_once(&mut all.nodes, parts.into_iter().map(|p| p.0).zip(ids));
     }
     // Windows lists the file table nowhere, but tells its size, often several GB
     let table = (own && crate::sys::is_drive(path)).then(|| std::fs::metadata(format!("{}\\$MFT", &path[..2])));
@@ -246,6 +250,17 @@ pub fn folders(path: &str, p: &Progress) -> Result<Tree, String> {
         all.add(&name, Node { parent: 0, size: m.len(), alloc: m.len(), flags: HIDDEN, ..Default::default() });
     }
     Ok(Tree::build(all, 0, path.into()))
+}
+
+/// Of each thread, where its entries lie in the whole, and what Windows calls the file of each.
+fn count_links_once(nodes: &mut [Node], found: impl Iterator<Item = (Vec<tree::Block>, Vec<i64>)>) {
+    let mut files = Vec::with_capacity(nodes.len());
+    for (blocks, ids) in found {
+        for (first, range) in blocks {
+            files.extend(ids[range].iter().copied().zip(first as u32..));
+        }
+    }
+    tree::count_once(nodes, files);
 }
 
 impl<'a> Walk<'a> {
@@ -398,7 +413,7 @@ fn packed_size(f: &OwnedHandle) -> Option<u64> {
     (r >= 0).then_some(c.CompressedFileSize.max(0) as u64)
 }
 
-/// False when the folder cannot be read.
+/// False when the folder cannot be read, or not to its end.
 fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_ID_FULL_DIR_INFORMATION, &[u16])) -> bool {
     let len = size_of_val(buf);
     let mut first = true;
@@ -421,7 +436,7 @@ fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_ID_FUL
             )
         };
         if r != STATUS_SUCCESS || io.Information == 0 {
-            return !first || r == STATUS_NO_MORE_FILES || r == STATUS_NO_SUCH_FILE;
+            return r == STATUS_NO_MORE_FILES || r == STATUS_NO_SUCH_FILE || r == STATUS_SUCCESS && !first;
         }
         first = false;
         let base = buf.as_ptr().cast::<u8>();
@@ -445,6 +460,7 @@ fn each_entry(dir: &OwnedHandle, buf: &mut [u64], mut f: impl FnMut(&FILE_ID_FUL
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::LINK;
 
     #[test]
     fn links_count_once() {
@@ -458,6 +474,36 @@ mod tests {
         assert_eq!((root.files, root.size, links), (3, 300_000, 1));
         assert!((200_000..300_000).contains(&root.alloc), "{}", root.alloc);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn breaking_off_in_the_middle_is_not_the_end() {
+        let dir = std::env::temp_dir().join(format!("platzwart-mitten-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), "").unwrap();
+        std::fs::write(dir.join("b".repeat(200)), "").unwrap();
+        let read = |bytes: usize| {
+            let open = OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&dir).unwrap();
+            let mut count = 0;
+            // Windows leaves out `.` or `..` at times, but never what lies in the folder
+            let whole = each_entry(&open.into(), &mut vec![0; bytes / 8], |_, name| count += (name[0] != 46) as u32);
+            (whole, count)
+        };
+        // in the second case there is no room for the long name
+        assert_eq!((read(BUFFER), read(256)), ((true, 2), (false, 1)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_breaks_off_has_the_mark() {
+        let access = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | SYNCHRONIZE).clone();
+        // it can be opened, but its list cannot be read
+        let open = access.clone().custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(std::env::temp_dir()).unwrap();
+        let p = Progress::default();
+        let w = Walk { p: &p, next: AtomicU32::new(1), locals: vec![Default::default()], ntfs: true, cluster: 4096 };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        pool.scope(|s| s.spawn(|s| w.list(s, open.into(), 7)));
+        assert_eq!(w.locals[0].lock().unwrap().denied, [7]);
     }
 
     #[test]

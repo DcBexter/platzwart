@@ -1,6 +1,8 @@
 //! All files and folders of a scan in flat arrays: one fixed-size record per entry, all names in one block.
 //! That keeps millions of entries small and lets every step after the scan run in parallel.
 
+use crate::dups::Group;
+use crate::text::t;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -17,7 +19,7 @@ pub const JUNCTION: u8 = 4;
 pub const GONE: u8 = 8;
 /// hidden or system
 pub const HIDDEN: u8 = 16;
-/// the system did not let us look into this folder
+/// the system did not let us look into this folder, or not to its end
 pub const DENIED: u8 = 32;
 
 #[derive(Clone, Copy, Default)]
@@ -155,15 +157,21 @@ pub struct Tree {
     pub path: String,
     /// where that led when it was read, past all links; None where the system does not say
     pub real: Option<PathBuf>,
+    /// files that are all the same, as the last search found them; None before the first one
+    pub groups: Option<Vec<Group>>,
+    /// groups that are not shown, but the last file of each must not go without a question
+    pub(crate) unlisted: Vec<Group>,
 }
 
 /// The files of one folder never lie in the array of another, so each thread may write its own.
 pub struct Shared<T>(pub *mut T);
+// SAFETY: it only gives away values, by `set`, whose callers must see to it that no two threads write to the same place
 unsafe impl<T: Send> Sync for Shared<T> {}
 impl<T> Shared<T> {
     /// # Safety
     /// No two threads may use the same `i`, and it must lie within the array.
     pub unsafe fn set(&self, i: usize, v: T) {
+        // SAFETY: the caller promises that `i` lies within the array and belongs to this thread alone
         unsafe { self.0.add(i).write(v) }
     }
 }
@@ -198,7 +206,7 @@ impl Tree {
                 p.kid_count += 1;
             }
         }
-        let mut t = Tree { nodes, names, kids, exts: Vec::new(), root, path, real: None };
+        let mut t = Tree { nodes, names, kids, root, path, ..Default::default() };
         t.nodes[root as usize].parent = NONE;
         t.sum_up();
         t.sort_kids();
@@ -383,6 +391,7 @@ impl Tree {
             }
         }
         self.tidy_lists(touched);
+        self.sort_groups();
     }
 
     /// Leaves out what is gone from the lists of these folders and puts the largest first again.
@@ -396,9 +405,21 @@ impl Tree {
         }
     }
 
-    /// Puts a fresh scan of folder `id` in the place of what was in it. The old records stay as `GONE`.
-    pub fn replace(&mut self, id: u32, new: Tree) {
+    /// Puts a fresh scan of folder `id` in the place of what was in it. The old records stay as `GONE`, and their names
+    /// take up room until everything is read again: when there is none left, all stays as it was.
+    pub fn replace(&mut self, id: u32, new: Tree) -> Result<(), &'static str> {
         let old = *self.node(id);
+        // what a link leads to belongs elsewhere and may be counted there already
+        if old.is(JUNCTION) {
+            return Ok(());
+        }
+        let most = if cfg!(test) { 1 << 20 } else { MOST_NAMES };
+        if self.names.len() + new.names.len() > most {
+            return Err(t(
+                "Kein Platz mehr für weitere Namen. Bitte alles neu einlesen.",
+                "No room for more names. Please read everything again.",
+            ));
+        }
         for k in self.kids(id).to_vec() {
             self.each_below(k, &mut |n, exts| drop_node(n, exts));
         }
@@ -444,6 +465,8 @@ impl Tree {
             p.mtime = p.mtime.max(root.mtime);
         }
         self.tidy_lists(self.chain(id));
+        self.renumber_groups();
+        Ok(())
     }
 }
 
@@ -495,31 +518,85 @@ fn ending(name: &[u8]) -> &[u8] {
     }
 }
 
+/// Bytes of all names. A node has 32 bits for the place of its name: beyond that, a path would lead to another file. The
+/// scanners may add a few more after `gather`.
+const MOST_NAMES: usize = u32::MAX as usize / 4 * 3;
+
 /// The place in the whole, and where the nodes lie in their part.
 pub type Block = (usize, std::ops::Range<usize>);
 
-/// Puts blocks of nodes, each with the place it belongs to, into one array.
-pub fn gather(total: usize, parts: Vec<(Vec<Block>, Part)>) -> Part {
-    let mut names = Vec::with_capacity(parts.iter().map(|p| p.1.names.len()).sum());
+/// The walks number the folders as they come, so by which thread was faster. This numbers them from the top down, one
+/// folder's entries after the other, or files alike would be listed differently each time. Returns the new place of each.
+pub fn by_folder(total: usize, parts: &mut [(Vec<Block>, Part)]) -> Vec<u32> {
+    // for a folder that is not empty, at first which of the blocks has its entries
+    let mut place = vec![NONE; total];
+    let mut all = Vec::new();
+    for (blocks, part) in parts.iter() {
+        for (first, range) in blocks {
+            place[part.nodes[range.start].parent as usize] = all.len() as u32;
+            all.push((*first, range.len()));
+        }
+    }
+    let mut order = Vec::with_capacity(all.len());
+    let (mut next, mut done) = (0, 0);
+    let mut number = |place: &mut u32, order: &mut Vec<u32>| {
+        let block = std::mem::replace(place, next);
+        next += 1;
+        if block != NONE {
+            order.push(block);
+        }
+    };
+    number(&mut place[0], &mut order);
+    while let Some(&block) = order.get(done) {
+        let (first, len) = all[block as usize];
+        place[first..first + len].iter_mut().for_each(|p| number(p, &mut order));
+        done += 1;
+    }
+    parts.par_iter_mut().for_each(|(blocks, part)| {
+        blocks.iter_mut().for_each(|b| b.0 = place[b.0] as usize);
+        part.nodes.iter_mut().for_each(|n| n.parent = place[n.parent as usize]);
+    });
+    place
+}
+
+/// Of several names of the same file only the first takes up something. `ids` has what is the same for all, and the place.
+pub fn count_once(nodes: &mut [Node], mut ids: Vec<(impl Ord + Send, u32)>) {
+    ids.par_sort_unstable();
+    for (_, at) in ids.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| &w[1]) {
+        let n = &mut nodes[*at as usize];
+        n.flags |= LINK;
+        n.alloc = 0;
+    }
+}
+
+/// Puts blocks of nodes, each with the place it belongs to, into one array. Only the blocks are left in `parts`.
+pub fn gather(total: usize, parts: &mut [(Vec<Block>, Part)]) -> Result<Part, String> {
+    let len = parts.iter().map(|p| p.1.names.len()).sum();
+    if len > MOST_NAMES {
+        return Err(t("Das sind zu viele Dateien für ein Mal.", "These are too many files at once.").into());
+    }
+    let mut names = Vec::with_capacity(len);
     let mut starts = Vec::new();
-    for (_, p) in &parts {
+    for (_, p) in parts.iter_mut() {
         starts.push(names.len());
-        names.extend_from_slice(&p.names);
+        // given back at once: here the most memory is in use
+        names.extend_from_slice(&std::mem::take(&mut p.names));
     }
     let mut nodes = vec![Node { parent: NONE, ext: NONE, ..Default::default() }; total];
     let out = Shared(nodes.as_mut_ptr());
-    parts.into_par_iter().zip(starts).for_each(|((blocks, mut p), start)| {
+    parts.par_iter_mut().zip(starts).for_each(|((blocks, p), start)| {
         let out = &out;
-        Part::shift(&mut p.nodes, start);
+        let mut nodes = std::mem::take(&mut p.nodes);
+        Part::shift(&mut nodes, start);
         for (to, from) in blocks {
-            assert!(to + from.len() <= total);
-            for (i, n) in p.nodes[from].iter().enumerate() {
+            assert!(*to + from.len() <= total);
+            for (i, n) in nodes[from.clone()].iter().enumerate() {
                 // SAFETY: checked against the length above, and every block has a range of its own
-                unsafe { out.set(to + i, *n) };
+                unsafe { out.set(*to + i, *n) };
             }
         }
     });
-    Part { nodes, names }
+    Ok(Part { nodes, names })
 }
 
 #[cfg(test)]
@@ -603,16 +680,19 @@ pub mod tests {
         let mut p = Part::default();
         p.add(&w("a"), Node { parent: NONE, flags: DIR, ..Default::default() });
         p.add(&w("new.bin"), Node { parent: 0, size: 100, alloc: 100, ..Default::default() });
-        t.replace(1, Tree::build(p, 0, on_top("a")));
+        t.replace(1, Tree::build(p, 0, on_top("a"))).unwrap();
         assert_eq!(sums(&t, 0), (120, 2, 1));
         assert_eq!(t.kids(0), [1, 2]);
         assert_eq!(t.path_of(t.kids(1)[0]), PathBuf::from(on_top("a/new.bin")));
         assert_eq!(t.exts.iter().find(|e| e.name == ".bin").unwrap().alloc, 120);
         assert_eq!(t.files().count(), 2);
         // everything
-        t.replace(t.root, sample());
+        t.replace(t.root, sample()).unwrap();
         assert_eq!((sums(&t, 0), t.files().count()), ((35, 3, 2), 3));
         assert_eq!(t.path_of(t.kids(0)[0]), PathBuf::from(on_top("b.bin")));
+        // no room for the names
+        t.names.resize(1 << 20, 0);
+        assert!(t.replace(1, sample()).is_err() && sums(&t, 0) == (35, 3, 2));
     }
 
     #[cfg(windows)]

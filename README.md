@@ -15,7 +15,7 @@ Platzwart liest ein Laufwerk ein und zeigt als Liste und als Karte, was darauf w
 
 ## Außerordentlich schnell
 
-Platzwart ist in Rust geschrieben und nutzt alle Kerne des Prozessors. Gemessen auf einem Ryzen 9 9950X3D mit zwei gewöhnlichen SATA-SSDs (Samsung 860 EVO), Ordner für Ordner gelesen und ohne Administratorrechte:
+Platzwart ist in Rust geschrieben und arbeitet auf vielen Prozessorkernen zugleich. Gemessen auf einem Ryzen 9 9950X3D mit zwei gewöhnlichen SATA-SSDs (Samsung 860 EVO), Ordner für Ordner gelesen und ohne Administratorrechte:
 
 | Laufwerk | Erstes Einlesen | Erneutes Einlesen |
 |---|---|---|
@@ -60,21 +60,22 @@ platzwart update        # neueste Version installieren
 
 - Nach dem Installieren ein neues Terminal öffnen. Wer von 0.5.1 oder früher kommt, führt einmal `Platzwart-Setup.exe` aus, ein Update allein richtet den Befehl nicht ein.
 - Aus einem Linux-Terminal öffnet `platzwart --window` das Fenster.
-- Wird die Ausgabe umgeleitet, kommt immer die Liste, ohne Farben und Balken.
+- Wird die Ausgabe umgeleitet, kommt immer die Liste, ohne Farben und Balken. Mit `-f` oder `-d` braucht sie ein Laufwerk oder einen Ordner.
 - Gesperrte Ordner liest sie in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann sie nicht.
 - **Duplikate** zeigt die Taste `u`. `a` markiert alle bis auf die neueste Datei, die Leertaste einzelne.
 - **Löschen:** Entf verschiebt in den Papierkorb, Umschalt+Entf löscht endgültig. Beides fragt vorher nach. Kommt die Umschalttaste im Terminal nicht an, geht auch ein großes `D`.
-- **Über** öffnet die Taste `?`. Dort lässt sich auch die Suche nach Updates abschalten, sofort suchen und installieren.
+- **Alle Tasten** zeigt `?`. Dort lässt sich auch die Suche nach Updates abschalten, sofort suchen und installieren.
 - Die Kachelkarte gibt es nur im Fenster.
 - Gibt es eine neue Version, sagt sie Bescheid. Ein Update erneuert immer beide Programme, wenn sie im selben Ordner liegen, egal von welchem es ausgeht.
 
 ## Gut zu wissen
 
 - **Dateien** listet die größten Dateien auf und sucht nach Namen, auch mit `*` und `?`.
-- **Duplikate** vergleicht den Inhalt, nicht nur Name und Größe.
+- **Duplikate** vergleicht den Inhalt, nicht nur Name und Größe. Bliebe von einer gefundenen Gruppe keine Datei übrig, warnt das Programm vor dem Löschen und fragt nach, auch wenn die Nachfrage beim Papierkorb abgeschaltet ist. Das gilt in jeder Ansicht und für ganze Ordner, so lange, bis Sie alles neu einlesen. Dateien, die ein anderes Programm umbenannt oder geändert hat, gehören nach dem Einlesen ihres Ordners erst mit einer neuen Suche wieder dazu. Hat sich eine gefundene Datei oder die Kopie, die bleiben soll, seit dem Einlesen geändert, wird sie nicht gelöscht, auch nicht mit ihrem Ordner.
 - Systemordner und ganze Laufwerke lassen sich nicht aus Versehen löschen.
-- **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Das lässt sich unter **Hilfe → Über** abschalten, im Terminal mit der Taste `?`. Der Schalter gilt für beide. Außerdem geht es mit der Umgebungsvariable `PLATZWART_NO_UPDATE_CHECK=1`.
-- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove platzwart`, in Fedora mit `sudo dnf remove platzwart`, sonst die Programmdatei löschen. Die Einstellungen bleiben erhalten, sie liegen in `%APPDATA%\Platzwart`, unter Linux in `~/.config/platzwart`.
+- Ordner, die nicht lesbar waren, fehlen in der Summe. Wie viele es sind, steht oben im Fenster und unter der Liste im Terminal. Bei ganzen Laufwerken nennt das Fenster statt der Anzahl die Größe, sobald mehr als ein Hundertstel fehlt.
+- **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur zu GitHub: beim Start, um nach Updates zu suchen (nach einer gelungenen Suche erst nach sechs Stunden wieder), und wenn Sie Updates oder Neuerungen laden. GitHub sieht dabei die IP-Adresse und die Programmversion. Die Suche lässt sich unter **Hilfe → Über** abschalten, im Terminal mit der Taste `?`. Der Schalter gilt für beide. Außerdem geht es mit der Umgebungsvariable `PLATZWART_NO_UPDATE_CHECK=1`.
+- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove platzwart`, in Fedora mit `sudo dnf remove platzwart`, in openSUSE mit `sudo zypper remove platzwart`, sonst die Programmdatei löschen. Die Einstellungen bleiben erhalten, sie liegen in `%APPDATA%\Platzwart`, unter Linux in `~/.config/platzwart`.
 
 ## Einblicke
 

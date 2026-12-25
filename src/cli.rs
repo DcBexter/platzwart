@@ -1,28 +1,12 @@
 //! Platzwart in the terminal: a short list that is printed once, or a view to walk through with the keys (`tui`).
 
-#[allow(dead_code)]
-mod clean;
-mod dups;
-#[cfg(windows)]
-mod mft;
-mod scan;
-#[allow(dead_code)]
-#[cfg_attr(windows, path = "sys_windows.rs")]
-#[cfg_attr(not(windows), path = "sys_linux.rs")]
-mod sys;
-#[allow(dead_code)]
-mod text;
-#[allow(dead_code)]
-mod tree;
 mod tui;
-#[allow(dead_code)]
-mod update;
-#[allow(dead_code)]
-#[cfg_attr(windows, path = "walk_windows.rs")]
-#[cfg_attr(not(windows), path = "walk_linux.rs")]
-mod walk;
 
-use crate::update::PROGRAM;
+use crate::settings::{self, Settings};
+use crate::text::{self, bytes, count, decimal, files, percent, reason, t};
+use crate::tree::{DENIED, JUNCTION, Tree};
+use crate::update::{self, TERMINAL};
+use crate::{dups, is_set, scan, sys};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -31,8 +15,6 @@ use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use text::{bytes, count, decimal, files, reason, t};
-use tree::{DENIED, JUNCTION, Tree};
 
 /// Which list is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -61,12 +43,17 @@ enum Asked {
     Version,
 }
 
-fn parse(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
-    let mut out = Args { path: None, list: false, show: Show::Folders, most: 20 };
+fn unknown(argument: &str) -> String {
+    format!("{} {}", t("Unbekannt:", "Unknown:"), harmless(argument))
+}
+
+/// `only_list`: there is no terminal to show the view in.
+fn parse(args: impl IntoIterator<Item = String>, only_list: bool) -> Result<Asked, String> {
+    let mut out = Args { path: None, list: only_list, show: Show::Folders, most: 20 };
     let mut args = args.into_iter().peekable();
     if args.next_if(|a| a == "update").is_some() {
         // a folder of this name is `./update`
-        return args.next().map_or(Ok(Asked::Update), |a| Err(format!("{} {a}", t("Unbekannt:", "Unknown:"))));
+        return args.next().map_or(Ok(Asked::Update), |a| Err(unknown(&a)));
     }
     while let Some(a) = args.next() {
         match &*a {
@@ -81,12 +68,19 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                 let n = args.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0);
                 out.most = n.ok_or(t("Nach -n fehlt eine Zahl.", "-n needs a number."))?;
             }
-            _ if a.starts_with('-') => return Err(format!("{} {a}", t("Unbekannt:", "Unknown:"))),
+            _ if a.starts_with('-') => return Err(unknown(&a)),
             _ if out.path.is_some() => {
                 return Err(t("Nur ein Laufwerk oder Ordner auf einmal.", "Only one drive or folder at a time.").into());
             }
             _ => out.path = Some(a),
         }
+    }
+    if out.list && out.path.is_none() && out.show != Show::Folders {
+        return Err(t(
+            "Für eine Liste mit -f oder -d fehlt das Laufwerk oder der Ordner.",
+            "A list with -f or -d needs a drive or folder.",
+        )
+        .into());
     }
     Ok(Asked::Run(out))
 }
@@ -100,14 +94,15 @@ Aufruf: platzwart-cli [Optionen] [Laufwerk oder Ordner]
 
   -l, --list        nur eine kurze Liste ausgeben, ohne Bedienung
   -f, --files       die größten Dateien statt der Ordner
-  -d, --duplicates  Dateien mit gleichem Inhalt
+  -d, --duplicates  Dateien mit gleichem Inhalt, ab 1 MB (im Fenster einstellbar)
   -n ZAHL           so viele Zeilen in der Liste (sonst 20)
   -h, --help        diese Hilfe
   -V, --version     Version
 
 Ohne Laufwerk oder Ordner erscheinen die Laufwerke zur Auswahl.
+Eine Liste mit -f oder -d braucht eins davon.
 Wird die Ausgabe umgeleitet, kommt immer die Liste.
-Die Taste ? zeigt in der Ansicht alles über das Programm und schaltet die Suche nach Updates ab,\nPLATZWART_NO_UPDATE_CHECK=1 ebenso.",
+Die Taste ? zeigt in der Ansicht alle Tasten und schaltet die Suche nach Updates ab,\nPLATZWART_NO_UPDATE_CHECK=1 ebenso.",
         "Shows which files and folders take up the most space.
 
 Usage: platzwart-cli [options] [drive or folder]
@@ -115,14 +110,15 @@ Usage: platzwart-cli [options] [drive or folder]
 
   -l, --list        only print a short list
   -f, --files       the largest files instead of the folders
-  -d, --duplicates  files with the same content
+  -d, --duplicates  files with the same content, from 1 MB (can be set in the window)
   -n NUMBER         so many lines in the list (otherwise 20)
   -h, --help        this help
   -V, --version     version
 
 Without a drive or folder you choose from the drives.
+A list with -f or -d needs one of them.
 When the output is redirected, it is always the list.
-In the view the key ? shows all about the program and switches off looking for updates,\nso does PLATZWART_NO_UPDATE_CHECK=1.",
+In the view the key ? shows all keys and switches off looking for updates,\nso does PLATZWART_NO_UPDATE_CHECK=1.",
     )
 }
 
@@ -142,10 +138,6 @@ fn bar(part: f64, width: usize) -> (String, String) {
 
 fn part(n: u64, of: u64) -> f64 {
     n as f64 / of.max(1) as f64
-}
-
-fn percent(part: f64) -> String {
-    format!("{} %", decimal(part * 100.0, 1))
 }
 
 /// The name as it stands in a list: folders end with the sign for it.
@@ -196,10 +188,6 @@ fn so_far(p: &scan::Progress) -> String {
     format!("{} · {}", files(p.files.load(Relaxed) as u64), bytes(p.bytes.load(Relaxed)))
 }
 
-fn is_set(variable: &str) -> bool {
-    std::env::var_os(variable).is_some_and(|v| !v.is_empty())
-}
-
 /// When was looked for a newer version and which one was found.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -241,7 +229,7 @@ impl News {
             });
             rx
         });
-        News { found: Some(old.found).filter(|v| rust_bausteine::update::is_newer(v, PROGRAM.version)), rx }
+        News { found: Some(old.found).filter(|v| rust_bausteine::update::is_newer(v, TERMINAL.version)), rx }
     }
 
     /// Takes in the answer, if it comes in this time.
@@ -259,26 +247,6 @@ impl News {
             eprintln!("\nPlatzwart {v} {text} platzwart-cli update");
         }
     }
-}
-
-/// What the terminal takes over from the settings of the window.
-#[derive(Deserialize)]
-#[serde(default)]
-struct Settings {
-    language: String,
-    no_update_look: bool,
-    /// smaller files are left out of the search for duplicates
-    dup_least: u64,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings { language: String::new(), no_update_look: false, dup_least: 1 << 20 }
-    }
-}
-
-fn settings_file() -> std::path::PathBuf {
-    sys::settings_dir().join("settings.json")
 }
 
 /// Switches looking for updates on or off, for the window too. All its other settings stay as they are.
@@ -300,7 +268,7 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
 
 /// The newer version, when there is one.
 fn look() -> Result<Option<String>, String> {
-    Ok(rust_bausteine::update::find_newer_version(&PROGRAM)?.map(|found| found.0))
+    Ok(rust_bausteine::update::find_newer_version(&TERMINAL)?.map(|found| found.0))
 }
 
 /// What is new, for the terminal: without the signs for headings, bold and code.
@@ -317,13 +285,13 @@ fn plain(notes: &str) -> String {
 }
 
 fn install_newest() -> Result<(), String> {
-    let Some((v, notes)) = rust_bausteine::update::find_newer_version(&PROGRAM)? else {
-        println!("Version {} {}", PROGRAM.version, t("ist die neueste.", "is the newest one."));
+    let Some((v, notes)) = rust_bausteine::update::find_newer_version(&TERMINAL)? else {
+        println!("Version {} {}", TERMINAL.version, t("ist die neueste.", "is the newest one."));
         return Ok(());
     };
     println!("{}", plain(&notes));
     println!("{} {v} …", t("Lädt und installiert Version", "Loads and installs version"));
-    rust_bausteine::update::install(&PROGRAM, &v)?;
+    rust_bausteine::update::install(&TERMINAL, &v)?;
     println!("{} {v}.", t("Fertig, Platzwart ist jetzt Version", "Done, Platzwart is now version"));
     Ok(())
 }
@@ -413,6 +381,25 @@ impl<W: Write> Out<W> {
     }
 }
 
+/// What the list leaves out. `least`: smaller files were not compared.
+fn left_out(tree: &Tree, least: Option<u64>) -> Vec<String> {
+    let denied = tree.nodes.iter().filter(|n| n.is(DENIED)).count();
+    let denied = (denied > 0).then(|| {
+        let folders = if denied == 1 { t("Ordner", "folder") } else { t("Ordner", "folders") };
+        let missing = t(
+            "nicht lesbar. Was darin liegt, fehlt in den Summen.",
+            "could not be read. The sums are without what is in there.",
+        );
+        format!("{} {folders} {missing}", count(denied as u64))
+    });
+    let small = least.filter(|&least| least > 1).map(|least| {
+        let (smaller, not) =
+            (t("Dateien unter", "Files smaller than"), t("wurden nicht verglichen.", "were not compared."));
+        format!("{smaller} {} {not}", bytes(least))
+    });
+    small.into_iter().chain(denied).collect()
+}
+
 /// Waits for what runs in the background and meanwhile shows on the error output, which nobody redirects by chance, how far it is.
 fn wait<T>(rx: &mpsc::Receiver<T>, so_far: impl Fn() -> String) -> Result<T, String> {
     let show = io::stderr().is_terminal();
@@ -446,7 +433,7 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
     #[cfg(not(windows))]
     let ansi = std::env::var_os("TERM").is_some_and(|t| t != "dumb");
     let bars = io::stdout().is_terminal();
-    let colors = bars && ansi && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    let colors = bars && ansi && !is_set("NO_COLOR");
     let mut out = Out { to: io::BufWriter::new(io::stdout().lock()), colors, bars };
     let done = match args.path {
         // the last list has all that answered
@@ -461,6 +448,11 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
             } else {
                 out.tree(&tree, took, args.show == Show::Files, args.most)
             };
+            if done.is_ok() {
+                // not among what other programs read
+                let least = (args.show == Show::Dups).then_some(window.dup_least);
+                left_out(&tree, least).iter().for_each(|line| eprintln!("{line}"));
+            }
             // millions of entries need not be put away one by one when the program ends anyway
             std::mem::forget(tree);
             done
@@ -490,7 +482,7 @@ fn run(mut args: Args, window: &Settings) -> Result<(), String> {
     }
     let person = io::stdout().is_terminal() && io::stderr().is_terminal();
     let mut news = if person { News::look(window) } else { News::default() };
-    if args.list || !io::stdout().is_terminal() || !io::stdin().is_terminal() {
+    if args.list {
         list(args, window)?;
         // the list is there already, and this happens every six hours at most
         news.wait(Duration::from_secs(2));
@@ -505,24 +497,32 @@ fn run(mut args: Args, window: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-fn main() {
+fn not_loaded(file: &Path, e: &io::Error, no_look: bool) -> String {
+    let what = t("Einstellungen nicht geladen", "Settings not loaded");
+    let look = if no_look { t(", die Suche nach Updates ist aus", ", looking for updates is off") } else { "" };
+    format!("{what}{look}: {}: {}", harmless(&file.display().to_string()), harmless(&reason(e)))
+}
+
+pub fn main() {
     #[cfg(windows)]
     sys::only_system_libraries();
-    let window: Settings = read_json(&settings_file());
-    text::set_german(match &*window.language {
-        "de" => true,
-        "en" => false,
-        _ => sys::german(),
-    });
-    let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()));
+    let (window, read) = settings::read(&settings::file());
+    text::set_german(window.is_german());
+    let only_list = !io::stdout().is_terminal() || !io::stdin().is_terminal();
+    let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()), only_list);
     // an update asks the new version for this; until it has answered, the one before is still needed
     if asked != Ok(Asked::Version) {
-        rust_bausteine::update::clean_up(&PROGRAM);
+        rust_bausteine::update::clean_up(&TERMINAL);
     }
     let (code, text) = match asked {
         Ok(Asked::Help) => (0, help().into()),
         Ok(Asked::Version) => (0, concat!("platzwart-cli ", env!("CARGO_PKG_VERSION")).into()),
-        Ok(Asked::Run(args)) => run(args, &window).map_or_else(|e| (1, e), |()| (0, String::new())),
+        Ok(Asked::Run(args)) => {
+            if let Err(e) = read {
+                eprintln!("{}", not_loaded(&settings::file(), &e, window.no_update_look));
+            }
+            run(args, &window).map_or_else(|e| (1, e), |()| (0, String::new()))
+        }
         Ok(Asked::Update) => install_newest().map_or_else(|e| (1, e), |()| (0, String::new())),
         Err(e) => (2, format!("{e}\n\n{}", help())),
     };
@@ -541,23 +541,31 @@ mod tests {
 
     #[test]
     fn arguments() {
-        let ask = |s: &str| parse(s.split_whitespace().map(str::to_string));
+        let ask = |s: &str| parse(s.split_whitespace().map(str::to_string), false);
         let args = |path: Option<&str>, list, show, most| {
             Ok(Asked::Run(Args { path: path.map(str::to_string), list, show, most }))
         };
         assert_eq!(ask(""), args(None, false, Show::Folders, 20));
         assert_eq!(ask("-l D: --files -n 5"), args(Some("D:"), true, Show::Files, 5));
-        assert_eq!(ask("-lf"), args(None, true, Show::Files, 20));
+        assert_eq!(ask("-lf x"), args(Some("x"), true, Show::Files, 20));
         assert_eq!(
-            (ask("-ld"), ask("-d x")),
-            (args(None, true, Show::Dups, 20), args(Some("x"), false, Show::Dups, 20))
+            (ask("-ld x"), ask("-d x")),
+            (args(Some("x"), true, Show::Dups, 20), args(Some("x"), false, Show::Dups, 20))
         );
+        // in the view the drive is chosen first
+        assert_eq!((ask("-d"), ask("-l")), (args(None, false, Show::Dups, 20), args(None, true, Show::Folders, 20)));
         assert_eq!((ask("x --help"), ask("-V")), (Ok(Asked::Help), Ok(Asked::Version)));
         assert_eq!(
             (ask("update"), ask("./update -l")),
             (Ok(Asked::Update), args(Some("./update"), true, Show::Folders, 20))
         );
-        for wrong in ["update x", "-n", "-n 0", "-n x", "--weg", "a b"] {
+        let piped = |s: &str| parse(s.split_whitespace().map(str::to_string), true);
+        assert_eq!((piped(""), piped("-d x")), (ask("-l"), ask("-ld x")));
+        assert!(piped("-d").is_err() && piped("-f -n 3").is_err());
+        for wrong in ["-\x1b[2J", "update \x1b[2J"] {
+            assert!(ask(wrong).is_err_and(|e| e.contains("\u{FFFD}[2J") && !e.contains('\x1b')), "{wrong:?}");
+        }
+        for wrong in ["update x", "-n", "-n 0", "-n x", "--weg", "a b", "-lf", "-ld", "-d -l"] {
             assert!(ask(wrong).is_err(), "{wrong}");
         }
     }
@@ -592,6 +600,16 @@ mod tests {
         let rest = "      20 B   57,1 %  b.bin\n      15 B   42,9 %  2 weitere\n";
         assert_eq!(show(true, 1, false), format!("{head}{rest}"));
         assert!(show(true, 9, true).contains(&format!("y.txt  \x1b[2ma{sign}sub\x1b[0m")));
+    }
+
+    #[test]
+    fn what_the_list_leaves_out_is_said() {
+        let mut t = sample();
+        assert!(left_out(&t, None).is_empty() && left_out(&t, Some(1)).is_empty());
+        assert_eq!(left_out(&t, Some(1 << 20)), ["Dateien unter 1,0 MB wurden nicht verglichen."]);
+        t.nodes[1].flags |= DENIED;
+        t.nodes[4].flags |= DENIED;
+        assert_eq!(left_out(&t, None), ["2 Ordner nicht lesbar. Was darin liegt, fehlt in den Summen."]);
     }
 
     #[test]

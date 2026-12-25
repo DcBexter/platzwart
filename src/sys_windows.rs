@@ -1,6 +1,7 @@
 //! What Windows does for the program: list the drives, ask for administrator rights, show files.
 
 use crate::scan::Drive;
+use crate::text::t;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
@@ -40,12 +41,23 @@ pub fn is_drive(path: &str) -> bool {
     (b.len() == 2 || b.len() == 3 && b[2] == b'\\') && b[1] == b':' && b[0].is_ascii_alphabetic()
 }
 
-/// A path as a person or another program gives it, the way the rest of the program wants it: whole, without links and short
-/// names (`C:\PROGRA~1`), so that what must not be deleted is recognized.
-pub fn tidy(path: &str) -> String {
+/// What was meant by a path as a person or another program gives it (`c:/`, or `C:"` for `"C:\"`), without asking a drive.
+/// Whole, as the program may start again with it from another folder.
+pub fn plain(path: &str) -> String {
     let path = path.trim().trim_matches('"').replace('/', "\\");
     if is_drive(&path) {
         return format!("{}:\\", path[..1].to_uppercase());
+    }
+    let whole = std::path::absolute(&path).ok().and_then(|p| p.to_str().map(str::to_string));
+    whole.unwrap_or(path)
+}
+
+/// The same the way the rest of the program wants it: whole, without links and short names (`C:\PROGRA~1`), so that what
+/// must not be deleted is recognized.
+pub fn tidy(path: &str) -> String {
+    let path = plain(path);
+    if is_drive(&path) {
+        return path;
     }
     let full = std::fs::canonicalize(&path).ok().and_then(|p| p.to_str()?.strip_prefix(r"\\?\").map(str::to_string));
     // what lies on the network keeps its letter
@@ -175,6 +187,10 @@ pub fn is_admin() -> bool {
 
 /// Starts this program once more with administrator rights; Windows asks the person first. False when they said no.
 pub fn start_as_admin(path: Option<&str>) -> bool {
+    // what comes after a quote would be an argument of its own
+    if path.is_some_and(|p| p.contains('"')) {
+        return false;
+    }
     let Ok(exe) = std::env::current_exe() else { return false };
     let args = path.map(|p| format!("--scan {}", quoted(p))).unwrap_or_default();
     // SAFETY: all texts end with 0
@@ -198,20 +214,28 @@ fn quoted(path: &str) -> String {
     format!("\"{path}{}\"", "\\".repeat(end))
 }
 
-fn explorer(arg: String) -> std::io::Result<()> {
+fn explorer(before: &str, path: &Path) -> std::io::Result<()> {
+    let path = path.display().to_string();
+    // Windows allows no quotes in names, but another system may have written one to the drive. It would end the argument.
+    if path.contains('"') {
+        return Err(std::io::Error::other(t(
+            "Mit einem Anführungszeichen im Namen geht das unter Windows nicht.",
+            "Windows cannot do this with a quotation mark in the name.",
+        )));
+    }
     // with its whole path, or one beside the program would come first
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    Command::new(Path::new(&windows).join("explorer.exe")).raw_arg(arg).spawn().map(drop)
+    Command::new(Path::new(&windows).join("explorer.exe")).raw_arg(format!("{before}\"{path}\"")).spawn().map(drop)
 }
 
 /// Shows an entry in its folder.
 pub fn show(path: &Path) -> std::io::Result<()> {
-    explorer(format!("/select,\"{}\"", path.display()))
+    explorer("/select,", path)
 }
 
 /// Opens an entry by way of the desktop: what it starts does not inherit administrator rights.
 pub fn open(path: &Path) -> std::io::Result<()> {
-    explorer(format!("\"{}\"", path.display()))
+    explorer("", path)
 }
 
 pub fn properties(path: &Path) {
@@ -262,5 +286,6 @@ mod tests {
     #[test]
     fn paths_stay_one_argument() {
         assert_eq!((quoted("C:\\"), quoted("D:\\a b")), ("\"C:\\\\\"".into(), "\"D:\\a b\"".into()));
+        assert!([show, open].iter().all(|f| f(Path::new("D:\\a\" /b")).is_err()));
     }
 }

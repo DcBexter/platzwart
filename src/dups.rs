@@ -1,16 +1,22 @@
 //! Finds files with the same content: first by size, then by their beginning, at last by all of it.
 
 use crate::scan::long_path;
-use crate::tree::{JUNCTION, LINK, Tree};
+use crate::tree::{GONE, JUNCTION, LINK, Tree};
 use crate::walk::spinning;
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 
 const HEAD: u64 = 64 << 10;
+
+thread_local! {
+    // a new one for each file took a fifth of the whole search when the files are small
+    static BUF: RefCell<Vec<u8>> = RefCell::new(vec![0; HEAD as usize]);
+}
 
 #[derive(Default)]
 pub struct Progress {
@@ -36,6 +42,71 @@ impl Group {
     pub fn all_but_newest(&self, tree: &Tree) -> impl Iterator<Item = u32> + '_ {
         let keep = self.ids.iter().copied().max_by_key(|&i| (tree.node(i).mtime, std::cmp::Reverse(i)));
         self.ids.iter().copied().filter(move |&i| Some(i) != keep)
+    }
+}
+
+/// What is known about files that are all the same lies in the tree and goes along with every change to it: there is no way
+/// to change the tree and forget that a file is the last of its kind.
+impl Tree {
+    /// All that was ever found in this tree. No file is in two groups, and in some only one is left.
+    pub fn known(&self) -> impl Iterator<Item = &Group> {
+        self.groups.iter().flatten().chain(&self.unlisted)
+    }
+
+    /// Of how many groups no file would be left. Files also go with a folder they lie in.
+    pub fn lost(&self, going: &[u32]) -> usize {
+        let going: HashSet<u32> = going.iter().copied().collect();
+        self.known().filter(|g| g.ids.iter().all(|&i| self.up(i).any(|a| going.contains(&a)))).count()
+    }
+
+    /// Takes in what a search found, also when entries went or were read again since it began. Of files it does not name,
+    /// as they are smaller than it was told to look for or could not be read, it says nothing: what was known stays.
+    pub fn found(&mut self, mut new: Vec<Group>) {
+        follow(self, &mut new);
+        let named: HashSet<u32> = new.iter().flat_map(|g| g.ids.iter().copied()).collect();
+        self.unlisted.extend(self.groups.replace(new).into_iter().flatten());
+        self.unlisted.iter_mut().for_each(|g| g.ids.retain(|i| !named.contains(i)));
+        self.sort_groups();
+    }
+
+    /// To be called when entries were read again.
+    pub fn renumber_groups(&mut self) {
+        let (mut groups, mut unlisted) = (self.groups.take(), std::mem::take(&mut self.unlisted));
+        groups.iter_mut().chain([&mut unlisted]).for_each(|groups| follow(self, groups));
+        (self.groups, self.unlisted) = (groups, unlisted);
+        self.sort_groups();
+    }
+
+    /// To be called when entries went.
+    pub fn sort_groups(&mut self) {
+        let (mut groups, mut unlisted) = (self.groups.take(), std::mem::take(&mut self.unlisted));
+        for g in groups.iter_mut().flatten().chain(&mut unlisted) {
+            g.ids.retain(|&i| !self.node(i).is(GONE));
+        }
+        // a file that is left alone is no duplicate any more, but the last one
+        unlisted.extend(groups.iter_mut().flat_map(|groups| groups.extract_if(.., |g| g.ids.len() < 2)));
+        unlisted.retain(|g| !g.ids.is_empty());
+        (self.groups, self.unlisted) = (groups, unlisted);
+    }
+}
+
+/// Files of a folder that was read again have new numbers. Those that went or are different by now drop out.
+fn follow(tree: &Tree, groups: &mut [Group]) {
+    let went = |i: &u32| tree.node(*i).is(GONE);
+    let sizes: HashSet<u64> = groups.iter().filter(|g| g.ids.iter().any(went)).map(|g| g.size).collect();
+    if sizes.is_empty() {
+        return;
+    }
+    let same_size = tree.files().filter(|&i| sizes.contains(&tree.node(i).size));
+    let now: HashMap<PathBuf, u32> = same_size.map(|i| (tree.path_of(i), i)).collect();
+    let as_before = |i: u32, new: u32| {
+        let (a, b) = (tree.node(i), tree.node(new));
+        (a.size, a.mtime) == (b.size, b.mtime)
+    };
+    for g in groups {
+        let new =
+            |i| if went(&i) { now.get(&tree.path_of(i)).copied().filter(|&new| as_before(i, new)) } else { Some(i) };
+        g.ids = g.ids.iter().copied().filter_map(new).collect();
     }
 }
 
@@ -89,7 +160,7 @@ fn find(todo: Vec<(u64, Vec<File>)>, p: &Progress) -> Vec<Group> {
     p.total.fetch_add(sum(&open, u64::MAX), Relaxed);
     let all = done.into_iter().chain(split(open, u64::MAX, p));
     let mut all: Vec<Group> = all.map(|(size, f)| Group { size, ids: f.into_iter().map(|f| f.0).collect() }).collect();
-    all.sort_by_key(|g| std::cmp::Reverse(g.spare()));
+    all.sort_by_key(|g| (std::cmp::Reverse(g.spare()), g.ids[0]));
     all
 }
 
@@ -117,20 +188,21 @@ fn sum_of(path: &std::path::Path, most: u64, p: &Progress) -> Option<([u8; 32], 
     }
     let mut f = std::fs::File::open(long_path(path)).ok()?.take(most);
     let mut h = blake3::Hasher::new();
-    let mut buf = vec![0; HEAD as usize];
     let mut len = 0;
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            return Some((*h.finalize().as_bytes(), len));
+    BUF.with_borrow_mut(|buf| {
+        loop {
+            let n = f.read(buf).ok()?;
+            if n == 0 {
+                return Some((*h.finalize().as_bytes(), len));
+            }
+            if p.stop.load(Relaxed) {
+                return None;
+            }
+            h.update(&buf[..n]);
+            len += n as u64;
+            p.read.fetch_add(n as u64, Relaxed);
         }
-        if p.stop.load(Relaxed) {
-            return None;
-        }
-        h.update(&buf[..n]);
-        len += n as u64;
-        p.read.fetch_add(n as u64, Relaxed);
-    }
+    })
 }
 
 #[cfg(test)]
@@ -149,6 +221,9 @@ mod tests {
         }
         std::fs::write(dir.join("k1"), "gleich").unwrap();
         std::fs::write(dir.join("k2"), "gleich").unwrap();
+        // the same file by another name is no copy: deleting it frees nothing
+        std::fs::hard_link(dir.join("k1"), dir.join("b/k1")).unwrap();
+        std::fs::hard_link(dir.join("eins"), dir.join("b/eins")).unwrap();
         let (t, _) = crate::scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap();
         let t = Arc::new(t);
         // the threads all share are busy, and the search does not need them
@@ -166,5 +241,59 @@ mod tests {
         assert_eq!(job.p.read.load(Relaxed), job.p.total.load(Relaxed));
         assert_eq!(start(t, 1000, || {}).rx.recv().unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn groups_alike_keep_their_order() {
+        let dir = std::env::temp_dir().join(format!("platzwart-reihe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..20u8 {
+            std::fs::write(dir.join(format!("{i:02}")), [i % 10; 9]).unwrap();
+        }
+        let (t, _) = crate::scan::scan(dir.to_str().unwrap(), false, &Default::default()).unwrap();
+        let found = start(Arc::new(t), 1, || {}).rx.recv().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.len() == 10 && found.is_sorted_by_key(|g| g.ids[0]), "{found:?}");
+    }
+
+    /// Of a newer search counts what it says, and of the files it does not name what was known before.
+    #[test]
+    fn what_was_found_adds_up() {
+        use crate::tree::{DIR, NONE, Node, Part, tests::w};
+        let mut part = Part::default();
+        part.add(&w("."), Node { parent: NONE, flags: DIR, ..Default::default() });
+        for name in ["a", "b", "c", "d"] {
+            part.add(&w(name), Node { parent: 0, size: 5, mtime: 1, ..Default::default() });
+        }
+        let mut tree = Tree::build(part, 0, "x".into());
+        let group = |ids: &[u32]| vec![Group { size: 5, ids: ids.into() }];
+        let lost = |tree: &Tree| [&[1][..], &[1, 2], &[1, 2, 3], &[3, 4]].map(|going| tree.lost(going));
+        assert_eq!(lost(&tree), [0; 4]);
+        tree.found(group(&[1, 2, 3]));
+        assert_eq!(lost(&tree), [0, 0, 1, 0]);
+        // the first one could not be read this time
+        tree.found(group(&[2, 3]));
+        assert_eq!(lost(&tree), [1, 1, 2, 0]);
+        tree.found(Vec::new());
+        assert_eq!(lost(&tree), [1, 1, 2, 0]);
+        // the third one is another file by now
+        tree.found(group(&[3, 4]));
+        assert_eq!(lost(&tree), [1, 2, 2, 1]);
+        tree.found(group(&[1, 2, 3, 4]));
+        assert_eq!(lost(&tree), [0; 4]);
+        // of what went while the search ran one is left, and it is no duplicate
+        tree.remove(&[2, 3]);
+        tree.found(group(&[1, 2, 3]));
+        assert_eq!(lost(&tree), [1, 1, 1, 1]);
+        assert!(tree.groups.as_ref().is_some_and(Vec::is_empty));
+        // read again: the one that is as before is still known by its new number, the other is a different file
+        let mut part = Part::default();
+        part.add(&w("."), Node { parent: NONE, flags: DIR, ..Default::default() });
+        for (name, mtime) in [("d", 2), ("a", 1)] {
+            part.add(&w(name), Node { parent: 0, size: 5, mtime, ..Default::default() });
+        }
+        tree.replace(0, Tree::build(part, 0, "x".into())).unwrap();
+        let [a, d] = ["a", "d"].map(|name| tree.kids(0).iter().copied().find(|&i| tree.name(i) == name).unwrap());
+        assert_eq!([tree.lost(&[a]), tree.lost(&[d])], [1, 0]);
     }
 }
