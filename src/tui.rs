@@ -549,8 +549,8 @@ impl Tui {
 
     fn delete(&mut self, ask: Ask) {
         let Some(tree) = &self.tree else { return };
-        let list = ask.ids.into_iter().map(|i| (i, tree.path_of(i))).collect();
-        self.job = Some(clean::start(tree.path.clone(), tree.real.clone(), list, ask.for_good, || {}));
+        let copies = self.groups.as_deref().filter(|_| self.show == Show::Dups).unwrap_or_default();
+        self.job = Some(clean::start(tree, &ask.ids, copies, ask.for_good, || {}));
     }
 
     /// Groups of which no file would be left.

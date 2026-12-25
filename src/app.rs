@@ -634,10 +634,9 @@ impl App {
 
     pub fn delete(&mut self, ctx: &egui::Context, list: Vec<u32>, for_good: bool) {
         let Some(tree) = &self.tree else { return };
-        let list = list.into_iter().map(|i| (i, tree.path_of(i))).collect();
+        let copies = self.groups.as_deref().filter(|_| self.tab == Tab::Dups).unwrap_or_default();
         let ctx = ctx.clone();
-        self.job =
-            Some(clean::start(tree.path.clone(), tree.real.clone(), list, for_good, move || ctx.request_repaint()));
+        self.job = Some(clean::start(tree, &list, copies, for_good, move || ctx.request_repaint()));
     }
 
     fn deleted(&mut self, ctx: &egui::Context, done: Vec<clean::Done>, for_good: bool) {
