@@ -1165,6 +1165,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("bilder").join("tief")).unwrap();
         std::fs::write(dir.join("bilder").join("tief").join("urlaub.jpg"), vec![1; 90_000]).unwrap();
         std::fs::write(dir.join("notiz.txt"), vec![1; 9_000]).unwrap();
+        // beside the path there must be room for the sum
+        let picture = |s: &mut Tui| picture_of(s, 100 + dir.as_os_str().len() as u16, 20);
         let mut s = Tui::new(Some(sys::tidy(dir.to_str().unwrap())), Show::Folders);
         assert!(picture(&mut s).contains("abbrechen"));
         settle(&mut s);
