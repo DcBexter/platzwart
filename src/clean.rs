@@ -52,7 +52,8 @@ fn protected(tree: &Tree) -> impl Fn(u32) -> Option<&'static str> {
 }
 
 /// The place an entry was read from, by the letter of its drive: `subst` gives letters to folders, and `C:` can also be
-/// reached over the network, as `\\localhost\c$` or with yet another letter. That of another computer counts the same.
+/// reached over the network, as `\\localhost\c$` or with yet another letter; the folder of Windows also as `\\localhost\ADMIN$`.
+/// Those of another computer count the same.
 // ponytail: what this computer shares by other names, like `\\localhost\Users`, is not recognized; only Windows could tell
 fn really(tree: &Tree, path: &Path) -> Option<PathBuf> {
     let real = tree.real.as_ref()?.join(path.strip_prefix(&tree.path).ok()?);
@@ -61,7 +62,11 @@ fn really(tree: &Tree, path: &Path) -> Option<PathBuf> {
         return Some(text.strip_prefix(r"\\?\").map_or_else(|| real.clone(), PathBuf::from));
     };
     let (drive, below) = share.split_once('\\')?.1.split_once('$')?;
-    (drive.len() == 1).then(|| format!(r"{drive}:\{}", below.trim_start_matches('\\')).into())
+    let below = below.trim_start_matches('\\');
+    if drive.eq_ignore_ascii_case("admin") {
+        return Some(PathBuf::from(std::env::var_os("SystemRoot")?).join(below));
+    }
+    (drive.len() == 1).then(|| format!(r"{drive}:\{below}").into())
 }
 
 /// Deleting goes into everything that is mounted below. When that is not known, nothing is safe.
@@ -556,6 +561,11 @@ pub mod tests {
             (format!(r"\\localhost\{drive}$"), Some(share.clone())),
             (r"Q:\".into(), Some(share)),
         ];
+        // the folder of Windows has a share of its own
+        let admin = Some(r"\\?\UNC\localhost\ADMIN$\");
+        for (path, real) in [(r"\\localhost\ADMIN$", admin), (r"Q:\", admin), (r"Q:\", Some(r"\\?\UNC\ich\admin$"))] {
+            assert_eq!(kept_in(path, real, &["System32", "Temp"]), [true, false, true], "{path} {real:?}");
+        }
         for (path, real) in ways {
             assert_eq!(kept_in(&path, real.as_deref(), &[name, "Spiele"]), [true, false, true], "{path} {real:?}");
         }
