@@ -576,6 +576,18 @@ impl App {
         self.scroll_to_cur = true;
     }
 
+    /// What is no longer in the list is not chosen any more, and the row nearest to it is the current one.
+    fn leave_rows(&mut self, before: &[u32]) {
+        let shown: HashSet<u32> = self.shown().into_iter().collect();
+        for i in before.iter().filter(|i| !shown.contains(i)) {
+            self.sel.remove(i);
+        }
+        if let Some(at) = before.iter().position(|&i| i == self.cur) {
+            let (above, below) = before.split_at(at);
+            self.cur = below.iter().chain(above.iter().rev()).copied().find(|i| shown.contains(i)).unwrap_or(NONE);
+        }
+    }
+
     /// When the keyboard is on a row, it goes to the current one, wherever that is by now.
     pub fn stay_on_row(&mut self, ctx: &egui::Context) {
         let focus = ctx.memory(|m| m.focused());
@@ -734,8 +746,12 @@ impl App {
         }
         if let Some(g) = self.dups.as_ref().and_then(|d| d.rx.try_recv().ok()) {
             self.dups = None;
+            let before = self.shown();
             if let Some(tree) = &mut self.tree {
                 Arc::make_mut(tree).found(g);
+            }
+            if self.tab == Tab::Dups {
+                self.leave_rows(&before);
             }
             self.stay_on_row(ctx);
         }

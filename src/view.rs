@@ -1631,7 +1631,11 @@ pub mod tests {
         let ctx = egui::Context::default();
         let size = vec2(1280.0, 820.0);
         let on_row = || ctx.memory(|m| m.focused()).is_some_and(|f| row_focus(&ctx) == Some(f));
-        for (what, found, cur) in [("one group more", &[&[5, 6][..], &[3, 4], &[1, 2]][..], 3)] {
+        // what is no longer in the list is not chosen any more; a folder and a file from elsewhere stay so
+        for (what, found, cur, chosen) in [
+            ("one group more", &[&[5, 6][..], &[3, 4], &[1, 2]][..], 3, &[0, 1, 3, 5][..]),
+            ("one group less", &[&[1, 2]], 1, &[0, 1, 5]),
+        ] {
             let mut app = small(&ctx, "gibt es nicht");
             (app.tree, app.tab) = (Some(Arc::new(six_files(&[&[3, 4], &[1, 2]]))), Tab::Dups);
             let hit = |app: &mut App, key| {
@@ -1648,11 +1652,13 @@ pub mod tests {
                 }
             }
             assert!(on_row() && app.cur == 3, "{what}");
+            app.sel.extend([0, 1, 5]);
             let (tx, rx) = std::sync::mpsc::channel();
             app.dups = Some(crate::dups::Job { p: Default::default(), rx });
             tx.send(groups(found)).unwrap();
             hit(&mut app, Key::F24);
             assert!(app.dups.is_none() && on_row() && app.cur == cur, "{what}: {} {}", on_row(), app.cur);
+            assert!(app.sel.iter().eq(chosen), "{what}: {:?}", app.sel);
             hit(&mut app, Key::ArrowDown);
             assert!(on_row() && app.cur == cur + 1, "{what}: {}", app.cur);
         }
