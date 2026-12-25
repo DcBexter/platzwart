@@ -1,3 +1,13 @@
+## Neu in 0.14.0
+
+- **Anzahl der Duplikate:** Über den gefundenen Duplikaten steht jetzt auch, wie viele Dateien zu viel sind, nicht nur wie viele GB. Gezählt wird ohne die eine Datei, die von jeder Gruppe bleibt.
+- **Duplikate sortieren:** Ein Klick auf „Name“, „Größe“, „Belegt“ oder „Geändert“ sortiert jetzt auch die Duplikate. Gleiche Dateien bleiben dabei zusammen. „Belegt“ stellt wie bisher nach oben, was am meisten bringt.
+
+## New in 0.14.0
+
+- **Number of duplicates:** Above the duplicates that were found you can now also read how many files are to spare, not only how many GB. The one file that stays of each group is not counted.
+- **Sort duplicates:** A click on “Name”, “Size”, “Allocated” or “Modified” now sorts the duplicates too. Files that are the same stay together. “Allocated” puts first what brings the most, as before.
+
 ## Neu in 0.13.0
 
 - **Duplikate nur in einem Ordner:** Wer unter „Ordner“ einen Ordner anklickt und dann zu „Duplikate“ wechselt, durchsucht nur diesen. Neu eingelesen wird dafür nichts. Der Knopf nennt den Ordner, daneben steht „Alles durchsuchen“. Es geht auch mit einem Rechtsklick auf den Ordner.
