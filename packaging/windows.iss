@@ -6,12 +6,10 @@
 #define Programm "platzwart"
 ; das Setup davor lief nicht im 64-Bit-Modus, so bleibt es bei einem Deinstallationsprogramm
 #define Modus32
+; darin liegt platzwart fürs Terminal, siehe src\bin\platzwart-launcher.rs
+#define Pfad "bin"
 
 #include "..\.gemeinsam\installer\basis.iss"
-
-[Setup]
-; der PATH, siehe [Code]
-ChangesEnvironment=yes
 
 [CustomMessages]
 en.Show=Show disk usage with Platzwart
@@ -38,45 +36,12 @@ Source: "..\target\release\platzwart-launcher.exe"; DestDir: "{app}\bin"; DestNa
 Source: "..\target\release\platzwart-launcher.exe"; DestDir: "{app}\bin"; DestName: "platzwart-cli.exe"; Flags: ignoreversion
 
 [UninstallDelete]
-Type: files; Name: "{app}\platzwart-cli.exe.alt"
 Type: files; Name: "{app}\platzwart-cli.exe.neu"
 
 [Code]
-// Damit platzwart in jedem Terminal gefunden wird: Der Ordner bin kommt in den PATH der Person und beim Entfernen wieder heraus.
-procedure ChangePath(Dir: String; Add: Boolean);
-var
-  Path: String;
-  At: Integer;
-begin
-  // was sich nicht lesen laesst, darf auch nicht ueberschrieben werden
-  if RegValueExists(HKCU, 'Environment', 'Path') and not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
-    exit;
-  At := Pos(';' + Lowercase(Dir) + ';', ';' + Lowercase(Path) + ';');
-  if Add = (At > 0) then
-    exit;
-  if not Add then begin
-    // mit dem Semikolon dahinter, oder mit dem davor, wenn er am Ende steht
-    if (At > 1) and (At + Length(Dir) > Length(Path)) then
-      At := At - 1;
-    Delete(Path, At, Length(Dir) + 1);
-  end else if (Path = '') or (Path[Length(Path)] = ';') then
-    Path := Path + Dir
-  else
-    Path := Path + ';' + Dir;
-  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path);
-end;
-
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then begin
-    // bis 0.5.1 stand der Programmordner selbst darin, dort öffnet platzwart das Fenster
+  // bis 0.5.1 stand der Programmordner selbst im PATH, dort öffnet platzwart das Fenster
+  if CurStep = ssPostInstall then
     ChangePath(ExpandConstant('{app}'), False);
-    ChangePath(ExpandConstant('{app}\bin'), True);
-  end;
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
-  if CurUninstallStep = usUninstall then
-    ChangePath(ExpandConstant('{app}\bin'), False);
 end;
