@@ -71,6 +71,19 @@ fn become_terminal_program() {
     }
 }
 
+/// Gives the title bar the colours of the program before the window shows: set later, Windows may keep it half dark.
+fn title_bar(cc: &eframe::CreationContext<'_>) {
+    use winit::window::Theme;
+    let theme = match cc.egui_ctx.options(|o| o.theme_preference) {
+        egui::ThemePreference::Dark => Some(Theme::Dark),
+        egui::ThemePreference::Light => Some(Theme::Light),
+        egui::ThemePreference::System => None,
+    };
+    if let Some(window) = cc.winit_window() {
+        window.set_theme(theme);
+    }
+}
+
 fn main() -> eframe::Result {
     #[cfg(windows)]
     sys::only_system_libraries();
@@ -106,24 +119,27 @@ fn main() -> eframe::Result {
     if shot.is_some() {
         viewport = viewport.with_active(false).with_window_level(egui::WindowLevel::AlwaysOnBottom);
     }
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut options = eframe::NativeOptions { centered: true, viewport, ..Default::default() };
-    // some Vulkan drivers crash at the start; DirectX 12 belongs to Windows
-    #[cfg(windows)]
-    if std::env::var_os("WGPU_BACKEND").is_none()
-        && let eframe::egui_wgpu::WgpuSetup::CreateNew(new) = &mut options.wgpu_options.wgpu_setup
-    {
-        new.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
-    }
     let show = after("--show");
-    let run = eframe::run_native(
-        app::NAME,
-        options,
-        Box::new(move |cc| {
-            rust_bausteine::look::set_up(&cc.egui_ctx, rust_bausteine::look::Density::Normal);
-            Ok(Box::new(app::App::new(&cc.egui_ctx, path, shot, show)))
-        }),
-    );
+    let mut app: Option<eframe::AppCreator> = Some(Box::new(move |cc| {
+        rust_bausteine::look::set_up(&cc.egui_ctx, rust_bausteine::look::Density::Normal);
+        let app = app::App::new(&cc.egui_ctx, path, shot, show);
+        title_bar(cc);
+        Ok(Box::new(app))
+    }));
+    let mut open = |renderer| {
+        let options =
+            eframe::NativeOptions { centered: true, viewport: viewport.clone(), renderer, ..Default::default() };
+        eframe::run_native(app::NAME, options, Box::new(|cc| app.take().ok_or("opened once")?(cc)))
+    };
+    let run = open(eframe::Renderer::Glow);
+    // without a graphics driver Windows has only OpenGL 1.1, but DirectX 12 in software
+    #[cfg(windows)]
+    let run = match run {
+        Err(eframe::Error::OpenGL(_) | eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..)) => {
+            open(eframe::Renderer::Wgpu)
+        }
+        run => run,
+    };
     if let Err(e) = &run {
         // without a console the error would stay unseen
         rfd::MessageDialog::new()
