@@ -265,12 +265,16 @@ mod tests {
         #[cfg(windows)]
         assert!(std::process::Command::new("attrib").arg("+h").arg(&hidden).status().unwrap().success());
         let read = |path: &std::path::Path| scan(path.to_str().unwrap(), false, &Progress::default()).unwrap().0;
+        // a symbolic link is a file as long as the path in it, a junction is a folder without a length
+        let own = if cfg!(windows) { (0, 0) } else { (link.symlink_metadata().unwrap().len(), 1) };
+        let whole = (10_000 + own.0, 1 + own.1);
         let mut t = read(&dir);
+        assert_eq!((t.node(t.root).size, t.node(t.root).files), whole);
         for (path, mark) in [(hidden, HIDDEN), (link, JUNCTION)] {
             let id = t.kids(t.root).iter().copied().find(|&k| t.path_of(k) == path).unwrap();
             t.replace(id, read(&path)).unwrap();
             assert!(t.node(id).is(mark), "{path:?}");
-            assert_eq!((t.node(t.root).size, t.node(t.root).files), (10_000, 1), "{path:?}");
+            assert_eq!((t.node(t.root).size, t.node(t.root).files), whole, "{path:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
