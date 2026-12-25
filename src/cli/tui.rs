@@ -208,10 +208,17 @@ impl Tui {
             (Err(e), ..) => self.warn(format!("{e}\n{}", s.path)),
             (Ok((new, _)), Some(id), Some(tree)) => {
                 let done = Arc::make_mut(tree).replace(id, new);
+                let searched = tree.groups.is_some() || self.search.is_some();
                 self.marked.clear();
                 self.changed();
                 if let Err(why) = done {
                     self.warn(why);
+                } else if searched && self.note.is_empty() {
+                    self.note = t(
+                        "Neue Duplikate hier findet erst eine neue Suche: u, dann r.",
+                        "New duplicates in here take a new search: u, then r.",
+                    )
+                    .into();
                 }
             }
             (Ok((new, _)), ..) => {
@@ -1281,6 +1288,11 @@ mod tests {
         assert!(picture(&mut s).contains("kopie.jpg") && s.rows.len() == 2);
         press(&mut s, &[KeyCode::Esc]);
         assert!(s.show == Show::Folders && picture(&mut s).contains("alt"));
+
+        // what is new in a single folder has not been compared yet, and that is said
+        press(&mut s, &[KeyCode::End, KeyCode::Enter, KeyCode::Char('r')]);
+        settle(&mut s);
+        assert!(s.dir != 0 && picture(&mut s).contains("Neue Duplikate"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
