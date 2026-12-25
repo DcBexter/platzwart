@@ -107,6 +107,8 @@ fn main() -> eframe::Result {
         viewport = viewport.with_active(false).with_window_level(egui::WindowLevel::AlwaysOnBottom);
     }
     let show = after("--show");
+    // the settings say it too, but only once there is a window
+    look::set_german(sys::german());
     let app: eframe::AppCreator = Box::new(move |cc| {
         rust_bausteine::look::set_up(&cc.egui_ctx, rust_bausteine::look::Density::Normal);
         let app = app::App::new(&cc.egui_ctx, path, shot, show);
@@ -118,7 +120,7 @@ fn main() -> eframe::Result {
         // without a console the error would stay unseen
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("Platzwart startet nicht")
+            .set_title(look::t("Platzwart startet nicht", "Platzwart does not start"))
             .set_description(e.to_string())
             .show();
     }
