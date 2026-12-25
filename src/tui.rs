@@ -36,7 +36,7 @@ struct Ask {
     seen: bool,
 }
 
-/// The screen about the program.
+/// The screen with the keys and about the program.
 #[derive(Default)]
 struct About {
     licence: bool,
@@ -586,9 +586,10 @@ impl Tui {
         }
         if let Some(about) = &mut self.about {
             self.high = inner.height as usize;
-            let lines = about_lines(about.licence, self.no_update_look, self.looking.is_some(), &self.news, &self.note);
             // words that move to the next row can make it a little more
             let width = inner.width.max(1) as usize;
+            let looking = self.looking.is_some();
+            let lines = about_lines(about.licence, self.no_update_look, looking, &self.news, &self.note, width);
             let rows: usize = lines.iter().map(|l| l.width().div_ceil(width).max(1)).sum();
             about.top = about.top.min((rows + 1).saturating_sub(self.high) as u16);
             let text = Paragraph::new(lines).wrap(Wrap { trim: false });
@@ -653,12 +654,13 @@ impl Tui {
         } else if self.about.is_some() {
             let install = self.news.found.is_some().then_some(("i", t("installieren", "install"), 0));
             let mut keys = vec![
-                ("a", t("Suche an/aus", "look on/off"), 0),
-                ("s", t("jetzt suchen", "look now"), 0),
-                ("l", t("Lizenztext", "licence text"), 1),
+                ("↑↓", t("blättern", "scroll"), 1),
+                ("a", t("Suche an/aus", "look on/off"), 2),
+                ("s", t("jetzt suchen", "look now"), 3),
+                ("l", t("Lizenztext", "licence text"), 4),
                 ("Esc", t("zurück", "back"), 0),
             ];
-            keys.splice(2..2, install);
+            keys.splice(3..3, install);
             keys
         } else if self.typing {
             vec![("Enter", t("fertig", "done"), 0), ("*?", t("Platzhalter", "wildcards"), 0)]
@@ -666,7 +668,7 @@ impl Tui {
             vec![
                 ("↑↓", t("wählen", "choose"), 0),
                 ("Enter", t("einlesen", "read"), 0),
-                ("?", t("Über", "about"), 0),
+                ("?", t("Hilfe", "help"), 0),
                 ("q", t("Ende", "quit"), 0),
             ]
         } else {
@@ -678,7 +680,7 @@ impl Tui {
                 ("r", t("neu", "again"), 8),
                 (t("Entf", "Del"), bin, 0),
                 (t("⇧Entf", "⇧Del"), good, 5),
-                ("?", t("Über", "about"), 4),
+                ("?", t("Hilfe", "help"), 0),
                 ("q", t("Ende", "quit"), 0),
             ];
             if self.show == Show::Dups {
@@ -947,7 +949,32 @@ fn progress(f: &mut Frame, area: Rect, s: &scan::Job) {
     f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), middle);
 }
 
-fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str) -> Vec<Line<'static>> {
+/// All keys of the lists, side by side where there is room.
+fn key_lines(width: usize) -> Vec<Line<'static>> {
+    let left = [
+        (t("↑↓ Bild↑↓", "↑↓ PgUp/Dn"), t("bewegen, auch Pos1 Ende", "move, also Home End")),
+        ("Enter →", t("öffnen", "open")),
+        ("← Esc", t("zurück", "back")),
+        ("f Tab", t("größte Dateien", "largest files")),
+        ("/", t("suchen", "search")),
+        ("r", t("neu einlesen", "read again")),
+    ];
+    let right = [
+        ("u", t("Duplikate", "duplicates")),
+        (t("Leer", "Space"), t("Duplikat markieren", "mark a duplicate")),
+        ("a", t("alle bis auf die neueste", "all but the newest")),
+        (t("Entf d", "Del d"), t("in den Papierkorb", "into the recycle bin")),
+        (t("⇧Entf D", "⇧Del D"), t("endgültig löschen", "delete for good")),
+        ("q", t("Ende", "quit")),
+    ];
+    let one = |(key, what): (&str, &str)| [format!("{key:<11}").cyan(), format!("{what:<25}").into()];
+    if width < 72 {
+        return left.into_iter().chain(right).map(|k| Line::from_iter(one(k))).collect();
+    }
+    left.into_iter().zip(right).map(|(l, r)| Line::from_iter(one(l).into_iter().chain(one(r)))).collect()
+}
+
+fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str, width: usize) -> Vec<Line<'static>> {
     if licence {
         return PROGRAM.licence.lines().map(|l| Line::from(l.to_string())).collect();
     }
@@ -965,17 +992,18 @@ fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str)
     };
     let by_variable = t(" (PLATZWART_NO_UPDATE_CHECK ist gesetzt)", " (PLATZWART_NO_UPDATE_CHECK is set)");
     let by_variable = if update::is_off_by_variable() { by_variable } else { "" };
-    vec![
-        Line::from(vec![PROGRAM.name.cyan().bold(), format!("  Version {version}").into()]),
+    let look = Line::from(vec![
+        if off { "[ ] ".into() } else { "[x] ".cyan() },
+        say("Look for updates at start (every 6 hours at most)").into(),
+        by_variable.dim(),
+    ]);
+    // what the keys change stands before the list of them, so that it is seen in a low terminal too
+    let mut lines =
+        vec![Line::from(vec![PROGRAM.name.cyan().bold(), format!("  Version {version}").into()]), look, state];
+    lines.extend(key_lines(width));
+    lines.extend([
+        Line::default(),
         say(PROGRAM.about).into(),
-        Line::default(),
-        Line::from(vec![
-            if off { "[ ] ".into() } else { "[x] ".cyan() },
-            say("Look for updates at start (every 6 hours at most)").into(),
-            by_variable.dim(),
-        ]),
-        state,
-        Line::default(),
         field("Made by", "DcBexter".into()),
         field("Source code", repo.into()),
         field("Report a bug", format!("{repo}/issues")),
@@ -983,7 +1011,8 @@ fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str)
         field("Licence", "MIT, Open Source".into()),
         Line::default(),
         say("Everyone may use, change and pass on the program free of charge. There is no warranty.").into(),
-    ]
+    ]);
+    lines
 }
 
 /// How many columns a text takes up; signs from East Asia take two.
@@ -1464,6 +1493,34 @@ mod tests {
     }
 
     #[test]
+    fn all_keys_can_be_looked_up() {
+        let mut s = Tui { tree: Some(Arc::new(crate::tree::tests::sample())), ..Default::default() };
+        s.changed();
+        for show in [Show::Folders, Show::Files, Show::Dups] {
+            s.show = show;
+            assert!([40, 60, 80].iter().all(|&width| picture_of(&mut s, width, 12).contains("? Hilfe")));
+        }
+        s.key(KeyCode::Char('?').into());
+        let words = [
+            "größte Dateien",
+            "Duplikate",
+            "suchen",
+            "neu einlesen",
+            "markieren",
+            "bis auf die neueste",
+            "Papierkorb",
+            "endgültig löschen",
+        ];
+        let p = picture_of(&mut s, 80, 12);
+        assert!(words.iter().all(|w| p.contains(w)) && p.contains("↑↓ blättern"), "{p}");
+        // in a narrow one below each other
+        let first = picture_of(&mut s, 40, 12);
+        s.key(KeyCode::PageDown.into());
+        let both = first + &picture_of(&mut s, 40, 12);
+        assert!(words.iter().all(|w| both.contains(w)), "{both}");
+    }
+
+    #[test]
     fn keys_give_way_in_a_narrow_window() {
         let s = Tui { tree: Some(Arc::new(crate::tree::tests::sample())), ..Default::default() };
         let foot = |room| s.foot(room);
@@ -1471,7 +1528,7 @@ mod tests {
         let narrow = foot(78);
         assert!(
             narrow.width() <= 78
-                && ["Duplikate", "Über", "Papierkorb", "Ende"].iter().all(|k| narrow.to_string().contains(k))
+                && ["Duplikate", "Hilfe", "Papierkorb", "Ende"].iter().all(|k| narrow.to_string().contains(k))
         );
     }
 }

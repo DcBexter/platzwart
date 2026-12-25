@@ -107,7 +107,7 @@ Aufruf: platzwart-cli [Optionen] [Laufwerk oder Ordner]
 
 Ohne Laufwerk oder Ordner erscheinen die Laufwerke zur Auswahl.
 Wird die Ausgabe umgeleitet, kommt immer die Liste.
-Die Taste ? zeigt in der Ansicht alles über das Programm und schaltet die Suche nach Updates ab,\nPLATZWART_NO_UPDATE_CHECK=1 ebenso.",
+Die Taste ? zeigt in der Ansicht alle Tasten und schaltet die Suche nach Updates ab,\nPLATZWART_NO_UPDATE_CHECK=1 ebenso.",
         "Shows which files and folders take up the most space.
 
 Usage: platzwart-cli [options] [drive or folder]
@@ -122,7 +122,7 @@ Usage: platzwart-cli [options] [drive or folder]
 
 Without a drive or folder you choose from the drives.
 When the output is redirected, it is always the list.
-In the view the key ? shows all about the program and switches off looking for updates,\nso does PLATZWART_NO_UPDATE_CHECK=1.",
+In the view the key ? shows all keys and switches off looking for updates,\nso does PLATZWART_NO_UPDATE_CHECK=1.",
     )
 }
 
