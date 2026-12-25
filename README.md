@@ -60,19 +60,20 @@ platzwart update        # neueste Version installieren
 
 - Nach dem Installieren ein neues Terminal öffnen. Wer von 0.5.1 oder früher kommt, führt einmal `Platzwart-Setup.exe` aus, ein Update allein richtet den Befehl nicht ein.
 - Aus einem Linux-Terminal öffnet `platzwart --window` das Fenster.
-- Wird die Ausgabe umgeleitet, kommt immer die Liste, ohne Farben und Balken.
+- Wird die Ausgabe umgeleitet, kommt immer die Liste, ohne Farben und Balken. Mit `-f` oder `-d` braucht sie ein Laufwerk oder einen Ordner.
 - Gesperrte Ordner liest sie in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann sie nicht.
 - **Duplikate** zeigt die Taste `u`. `a` markiert alle bis auf die neueste Datei, die Leertaste einzelne.
 - **Löschen:** Entf verschiebt in den Papierkorb, Umschalt+Entf löscht endgültig. Beides fragt vorher nach. Kommt die Umschalttaste im Terminal nicht an, geht auch ein großes `D`.
-- **Über** öffnet die Taste `?`. Dort lässt sich auch die Suche nach Updates abschalten, sofort suchen und installieren.
+- **Alle Tasten** zeigt `?`. Dort lässt sich auch die Suche nach Updates abschalten, sofort suchen und installieren.
 - Die Kachelkarte gibt es nur im Fenster.
 - Gibt es eine neue Version, sagt sie Bescheid. Ein Update erneuert immer beide Programme, wenn sie im selben Ordner liegen, egal von welchem es ausgeht.
 
 ## Gut zu wissen
 
 - **Dateien** listet die größten Dateien auf und sucht nach Namen, auch mit `*` und `?`.
-- **Duplikate** vergleicht den Inhalt, nicht nur Name und Größe.
+- **Duplikate** vergleicht den Inhalt, nicht nur Name und Größe. Bliebe von einer Gruppe keine Datei übrig, warnt das Programm vor dem Löschen.
 - Systemordner und ganze Laufwerke lassen sich nicht aus Versehen löschen.
+- Ordner, die nicht lesbar waren, fehlen in der Summe. Wie viele es sind, steht oben im Fenster und unter der Liste im Terminal.
 - **Datenschutz:** Alles bleibt auf dem eigenen Computer. Ins Internet geht das Programm nur zu GitHub: beim Start, um nach Updates zu suchen (nach einer gelungenen Suche erst nach sechs Stunden wieder), und wenn Sie Updates oder Neuerungen laden. GitHub sieht dabei die IP-Adresse und die Programmversion. Die Suche lässt sich unter **Hilfe → Über** abschalten, im Terminal mit der Taste `?`. Der Schalter gilt für beide. Außerdem geht es mit der Umgebungsvariable `PLATZWART_NO_UPDATE_CHECK=1`.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove platzwart`, in Fedora mit `sudo dnf remove platzwart`, in openSUSE mit `sudo zypper remove platzwart`, sonst die Programmdatei löschen. Die Einstellungen bleiben erhalten, sie liegen in `%APPDATA%\Platzwart`, unter Linux in `~/.config/platzwart`.
 
