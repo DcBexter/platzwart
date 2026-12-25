@@ -118,7 +118,7 @@ try {
     foreach ($run in 0..$Runs) {
         foreach ($t in $tools) {
             # wer lange braucht, schwankt wenig
-            if ($t.late -or $run -gt 3 -and $t.ms[0] -gt 10000) { continue }
+            if ($t.late -or ($run -gt 3 -and $t.ms[0] -gt 10000)) { continue }
             $ms = Measure-Program $t
             if (!$ms) { $t.late = $true; Write-Host "$($t.name): nach $($limit / 1000) s nicht fertig"; continue }
             if ($run) { $t.ms += $ms }
