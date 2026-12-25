@@ -69,10 +69,20 @@ impl Tree {
         self.sort_groups();
     }
 
-    /// To be called whenever entries went or were read again.
-    pub fn sort_groups(&mut self) {
+    /// To be called when entries were read again.
+    pub fn renumber_groups(&mut self) {
         let (mut groups, mut unlisted) = (self.groups.take(), std::mem::take(&mut self.unlisted));
         groups.iter_mut().chain([&mut unlisted]).for_each(|groups| follow(self, groups));
+        (self.groups, self.unlisted) = (groups, unlisted);
+        self.sort_groups();
+    }
+
+    /// To be called when entries went.
+    pub fn sort_groups(&mut self) {
+        let (mut groups, mut unlisted) = (self.groups.take(), std::mem::take(&mut self.unlisted));
+        for g in groups.iter_mut().flatten().chain(&mut unlisted) {
+            g.ids.retain(|&i| !self.node(i).is(GONE));
+        }
         // a file that is left alone is no duplicate any more, but the last one
         unlisted.extend(groups.iter_mut().flat_map(|groups| groups.extract_if(.., |g| g.ids.len() < 2)));
         unlisted.retain(|g| !g.ids.is_empty());

@@ -465,7 +465,7 @@ impl Tree {
             p.mtime = p.mtime.max(root.mtime);
         }
         self.tidy_lists(self.chain(id));
-        self.sort_groups();
+        self.renumber_groups();
         Ok(())
     }
 }
