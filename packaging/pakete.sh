@@ -4,5 +4,10 @@
 set -eu
 if [ "$1" = Windows ]; then
   cp target/release/platzwart-cli.exe dist/
-  dist/platzwart-cli.exe -n 3 "$(cygpath -w "$PWD/src")" | grep -F view.rs
+  # von zwei Dateien muss die größte vorn stehen
+  probe=$(mktemp -d)
+  echo klein > "$probe/a.txt"
+  head -c 1048576 /dev/zero > "$probe/gross.bin"
+  dist/platzwart-cli.exe -n 1 "$(cygpath -w "$probe")" | grep -F gross.bin
+  rm -r "$probe"
 fi
