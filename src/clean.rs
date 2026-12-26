@@ -1,36 +1,31 @@
 //! Removing files and folders: into the recycle bin or for good, never what the system needs to run.
 
-use crate::scan::long_path;
-use crate::text::{reason, t};
+use rust_bausteine::space::dups::Group;
+use rust_bausteine::space::scan::long_path;
+#[cfg(not(windows))]
+use rust_bausteine::space::scan::{Mount, mounts};
+use rust_bausteine::space::text::{reason, t};
 #[cfg(windows)]
-use crate::tree::HIDDEN;
-use crate::tree::Tree;
-use std::cmp::Reverse;
+use rust_bausteine::space::tree::HIDDEN;
+use rust_bausteine::space::tree::Tree;
+use rust_bausteine::space::{Left, Outcome, Session, Way};
 use std::collections::HashMap;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 
-/// Of these entries those that may go, the largest first, and the paths of those that must stay, each with the reason.
-pub fn may_go(tree: &Tree, ids: &[u32]) -> (Vec<u32>, Vec<(String, &'static str)>) {
-    let (mut go, mut stay) = (Vec::new(), Vec::new());
+/// Says for each of these entries why it must stay, or `None` when it may go.
+pub fn stays(tree: &Tree, ids: &[u32]) -> Vec<Option<String>> {
     let protected = protected(tree);
-    for &i in ids {
-        match protected(i) {
-            Some(why) => stay.push((tree.path_of(i).display().to_string(), why)),
-            None => go.push(i),
-        }
-    }
-    go.sort_by_key(|&i| (Reverse(tree.node(i).alloc), i));
-    (go, stay)
+    ids.iter().map(|&i| protected(i).map(String::from)).collect()
 }
 
 /// Says why an entry must stay, or None when it may go.
 fn protected(tree: &Tree) -> impl Fn(u32) -> Option<&'static str> {
     // asked for once: with thousands of entries the list would otherwise be read as often
     #[cfg(not(windows))]
-    let mounts = crate::sys::mounts();
+    let mounts = mounts();
     move |id| {
         let path = tree.path_of(id);
         let real = really(tree, &path);
@@ -45,7 +40,7 @@ fn protected(tree: &Tree) -> impl Fn(u32) -> Option<&'static str> {
             if let Some(why) = mounted_in(&path, mounts.as_deref()) {
                 return Some(why);
             }
-            stays(tree, id, &path)
+            is_needed(tree, id, &path)
         })
     }
 }
@@ -70,7 +65,7 @@ fn really(tree: &Tree, path: &Path) -> Option<PathBuf> {
 
 /// Deleting goes into everything that is mounted below. When that is not known, nothing is safe.
 #[cfg(not(windows))]
-fn mounted_in(path: &Path, mounts: Option<&[crate::sys::Mount]>) -> Option<&'static str> {
+fn mounted_in(path: &Path, mounts: Option<&[Mount]>) -> Option<&'static str> {
     let Some(mounts) = mounts else {
         return Some(t(
             "Es lässt sich nicht feststellen, ob darin ein Laufwerk eingehängt ist.",
@@ -82,7 +77,7 @@ fn mounted_in(path: &Path, mounts: Option<&[crate::sys::Mount]>) -> Option<&'sta
 }
 
 #[cfg(windows)]
-fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
+fn is_needed(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
     // that of the folder that was read is its whole path
     let name = if id == tree.root { path.file_name().unwrap_or_default().to_string_lossy() } else { tree.name(id) };
     let name = name.to_lowercase();
@@ -113,7 +108,7 @@ fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
 }
 
 #[cfg(not(windows))]
-fn stays(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
+fn is_needed(tree: &Tree, id: u32, path: &Path) -> Option<&'static str> {
     needed_by_linux(path, tree.node(id).is_dir(), std::env::var_os("HOME").map(PathBuf::from))
         .then(|| t("Linux oder installierte Programme brauchen das.", "Linux or installed programs need this."))
 }
@@ -193,25 +188,55 @@ fn needed_by_windows(path: &Path, is_dir: bool, var: impl Fn(&str) -> Option<Pat
     own.iter().filter_map(|k| var(k)).map(|p| low(&p)).chain(of_others).any(|p| p.starts_with(&path))
 }
 
-pub struct Done {
-    pub id: u32,
-    pub path: PathBuf,
-    pub error: Option<String>,
+struct Done {
+    path: PathBuf,
+    error: Option<String>,
     /// for certain nothing of it was deleted
-    pub whole: bool,
+    whole: bool,
     /// more rights could have helped
-    pub denied: bool,
+    denied: bool,
     /// nothing of it is left
-    pub gone: bool,
+    gone: bool,
 }
 
 pub struct Job {
-    pub rx: mpsc::Receiver<Vec<Done>>,
-    pub at: Arc<AtomicUsize>,
+    rx: mpsc::Receiver<Vec<Done>>,
+    at: Arc<AtomicUsize>,
     /// what has not been begun stays
     pub stop: Arc<AtomicBool>,
-    pub count: usize,
-    pub for_good: bool,
+}
+
+impl Job {
+    /// Tells the session how far it is, and at the end what became of each entry. True when that is said. `hint` says what
+    /// may help where rights are missing.
+    pub fn tell(&self, session: &mut Session, hint: &str) -> bool {
+        session.deleted_so_far(self.at.load(Relaxed));
+        let done = match self.rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            done => done.unwrap_or_default(),
+        };
+        let outcome = |d: Done| Outcome {
+            path: d.path,
+            left: match (d.gone, d.whole) {
+                (true, _) => Left::Nothing,
+                (_, true) => Left::All,
+                _ => Left::Some,
+            },
+            why: d
+                .error
+                .filter(|_| !d.gone)
+                .map(|why| if d.denied && !hint.is_empty() { format!("{why} {hint}") } else { why }),
+        };
+        session.deleted(done.into_iter().map(outcome).collect());
+        true
+    }
+}
+
+/// Does what `Action::Delete` of this session asks for, in a thread of its own.
+pub fn begin(session: &Session, paths: &[PathBuf], way: Way, wake: impl Fn() + Send + 'static) -> Option<Job> {
+    let ids: HashMap<&Path, u32> = session.going().collect();
+    let list: Vec<u32> = paths.iter().filter_map(|path| ids.get(&**path).copied()).collect();
+    Some(start(session.tree()?, session.known(), &list, way == Way::ForGood, wake))
 }
 
 /// A file as it was when it was read.
@@ -236,7 +261,6 @@ impl Seen {
 
 /// An entry that is to go.
 struct Going {
-    id: u32,
     path: PathBuf,
     /// what is known to have copies, itself or in it, each file with the copies that stay
     copies: Vec<(Seen, Arc<[Seen]>)>,
@@ -245,9 +269,15 @@ struct Going {
 /// Deletes the entries in a thread of its own. Of some files it is known that there are others like them, and the question
 /// before said whether one stays: they, or the folder they lie in, only go while that is still so. Everything else goes,
 /// also when it was written to since.
-pub fn start(tree: &Tree, list: &[u32], for_good: bool, wake: impl Fn() + Send + 'static) -> Job {
+fn start<'a>(
+    tree: &Tree,
+    known: impl Iterator<Item = &'a Group>,
+    list: &[u32],
+    for_good: bool,
+    wake: impl Fn() + Send + 'static,
+) -> Job {
     let mut copies: HashMap<u32, Vec<_>> = list.iter().map(|&i| (i, Vec::new())).collect();
-    for g in tree.known() {
+    for g in known {
         let (go, stay): (Vec<u32>, Vec<u32>) =
             g.ids.iter().partition(|&&i| tree.up(i).any(|a| copies.contains_key(&a)));
         if go.is_empty() {
@@ -262,13 +292,13 @@ pub fn start(tree: &Tree, list: &[u32], for_good: bool, wake: impl Fn() + Send +
             }
         }
     }
-    let going = |&id: &u32| Going { id, path: tree.path_of(id), copies: copies.remove(&id).unwrap_or_default() };
+    let going = |&id: &u32| Going { path: tree.path_of(id), copies: copies.remove(&id).unwrap_or_default() };
     work(tree.path.clone(), tree.real.clone(), list.iter().map(going).collect(), for_good, wake)
 }
 
 /// The entries lie in the folder `root`, which led to `real` when it was read.
 fn work(
-    root: String,
+    root: PathBuf,
     real: Option<PathBuf>,
     list: Vec<Going>,
     for_good: bool,
@@ -277,10 +307,10 @@ fn work(
     let (tx, rx) = mpsc::channel();
     let at = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
-    let job = Job { rx, at: at.clone(), stop: stop.clone(), count: list.len(), for_good };
+    let job = Job { rx, at: at.clone(), stop: stop.clone() };
     std::thread::spawn(move || {
-        let one = |Going { id, path, copies }: Going| {
-            let checked = still_there(Path::new(&root), real.as_deref(), &path);
+        let one = |Going { path, copies }: Going| {
+            let checked = still_there(&root, real.as_deref(), &path);
             let mut copies = copies.iter().take_while(|_| !stop.load(Relaxed));
             let checked = checked.and_then(|()| copies.try_for_each(|(file, stay)| still_a_copy(file, stay)));
             // comparing many files takes a while, and until here nothing of this entry has gone
@@ -292,7 +322,6 @@ fn work(
             at.fetch_add(1, Relaxed);
             wake();
             Some(Done {
-                id,
                 // `NotFound` would also be a network that is off
                 gone: !refused
                     && long_path(&path).symlink_metadata().is_err_and(|e| matches!(e.raw_os_error(), Some(2 | 3))),
@@ -330,7 +359,7 @@ fn still_there(root: &Path, real: Option<&Path>, path: &Path) -> Result<(), Erro
     if straight() == Some(true) || step_by_step() {
         // a drive may have been mounted since the question
         #[cfg(not(windows))]
-        if let Some(why) = mounted_in(path, crate::sys::mounts().as_deref()) {
+        if let Some(why) = mounted_in(path, mounts().as_deref()) {
             return Err(Error::other(why));
         }
         return Ok(());
@@ -448,7 +477,7 @@ fn kept(e: trash::Error) -> Error {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::sys::tidy;
+    use rust_bausteine::space::scan::{scan, tidy};
 
     #[cfg(not(windows))]
     #[test]
@@ -503,7 +532,7 @@ pub mod tests {
     #[cfg(not(windows))]
     #[test]
     fn what_holds_a_drive_stays() {
-        let mount = crate::sys::Mount { dir: "/a/b/c".into(), source: String::new(), system: String::new() };
+        let mount = Mount { dir: "/a/b/c".into(), source: String::new(), system: String::new() };
         let stays = |path: &str| mounted_in(Path::new(path), Some(std::slice::from_ref(&mount))).is_some();
         assert!(stays("/a/b") && stays("/a/b/c") && !stays("/a/b/c/d") && !stays("/a/x"));
         assert!(mounted_in(Path::new("/a/x"), None).is_some());
@@ -567,14 +596,11 @@ pub mod tests {
     /// Which of the entries `names` of a folder must stay, and at last whether that folder itself must. All are hidden.
     #[cfg(windows)]
     fn kept_in(path: &str, real: Option<&str>, names: &[&str]) -> Vec<bool> {
-        use crate::tree::{DIR, NONE, Node, Part, tests::w};
-        let mut part = Part::default();
-        let flags = DIR | HIDDEN;
-        part.add(&w("."), Node { parent: NONE, flags, ..Default::default() });
-        for name in names {
-            part.add(&w(name), Node { parent: 0, flags, ..Default::default() });
-        }
-        let mut tree = Tree::build(part, 0, path.into());
+        use rust_bausteine::space::tree::{Builder, Kind};
+        let mut b = Builder::new(path);
+        let all = [0].into_iter().chain(names.iter().map(|name| b.add(0, name, Kind::Folder, 0)).collect::<Vec<_>>());
+        all.for_each(|id| b.flag(id, HIDDEN));
+        let mut tree = b.build();
         tree.real = real.map(PathBuf::from);
         let protected = protected(&tree);
         (1..=names.len() as u32).chain([0]).map(|id| protected(id).is_some()).collect()
@@ -628,7 +654,7 @@ pub mod tests {
         // an earlier run may have broken off
         let _ = std::fs::remove_dir_all(long_path(&dir));
         std::fs::create_dir_all(&dir).unwrap();
-        tidy(&text(&dir)).into()
+        tidy(&text(&dir))
     }
 
     fn text(path: &Path) -> String {
@@ -651,12 +677,12 @@ pub mod tests {
         root.canonicalize().ok()
     }
 
-    fn going(id: u32, path: &Path) -> Going {
-        Going { id, path: path.into(), copies: Vec::new() }
+    fn going(path: &Path) -> Going {
+        Going { path: path.into(), copies: Vec::new() }
     }
 
     fn delete(root: &Path, real: Option<PathBuf>, path: &Path, for_good: bool) -> Done {
-        let job = work(text(root), real, vec![going(1, path)], for_good, || {});
+        let job = work(root.into(), real, vec![going(path)], for_good, || {});
         job.rx.recv().unwrap().pop().unwrap()
     }
 
@@ -750,9 +776,9 @@ pub mod tests {
         rights.set_readonly(true);
         std::fs::set_permissions(&locked, rights).unwrap();
         link(&go.join("link"), &keep);
-        let list = vec![going(7, &go), going(8, &dir.join("fehlt"))];
-        let done = work(text(&dir), led_to(&dir), list, true, || {}).rx.recv().unwrap();
-        assert!(done[0].gone && done[0].error.is_none() && done[0].id == 7 && !go.exists());
+        let list = vec![going(&go), going(&dir.join("fehlt"))];
+        let done = work(dir.clone(), led_to(&dir), list, true, || {}).rx.recv().unwrap();
+        assert!(done[0].gone && done[0].error.is_none() && done[0].path == go && !go.exists());
         assert!(done[1].gone && done[1].error.is_some());
         assert!(keep.join("wichtig").exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -766,15 +792,15 @@ pub mod tests {
         for name in ["o/a", "b", "c"] {
             std::fs::write(dir.join(name), "gleicher Inhalt").unwrap();
         }
-        let mut tree = crate::scan::scan(&text(&dir), false, &Default::default()).unwrap().0;
+        let tree = Arc::new(scan(&dir, false, &Default::default()).unwrap().tree);
+        let mut known = Vec::new();
         if searched {
-            let found = crate::dups::start(Arc::new(tree.clone()), tree.root, 1, || {}).rx.recv().unwrap();
-            assert_eq!(found[0].ids.len(), 3);
-            tree.found(found);
+            known = rust_bausteine::space::dups::start(tree.clone(), 1, || {}).rx.recv().unwrap();
+            assert_eq!(known[0].ids.len(), 3);
         }
         change(&dir);
-        let list: Vec<u32> = (1..tree.nodes.len() as u32).filter(|&i| chosen.contains(&&*tree.name(i))).collect();
-        let done = start(&tree, &list, true, || {}).rx.recv().unwrap();
+        let list: Vec<u32> = (1..tree.len() as u32).filter(|&i| chosen.contains(&&*tree.name(i))).collect();
+        let done = start(&tree, known.iter(), &list, true, || {}).rx.recv().unwrap();
         let left = ["o/a", "b", "c"].into_iter().filter(|name| dir.join(name).exists());
         let left = left.map(|name| name.trim_start_matches("o/")).collect();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -795,7 +821,7 @@ pub mod tests {
             let _ = told.send(());
             let _ = wait.recv();
         };
-        let job = work(text(&dir), led_to(&dir), files.iter().map(|f| going(1, f)).collect(), true, wake);
+        let job = work(dir.clone(), led_to(&dir), files.iter().map(|f| going(f)).collect(), true, wake);
         first.recv().unwrap();
         job.stop.store(true, Relaxed);
         drop(go_on);
@@ -812,14 +838,14 @@ pub mod tests {
         for name in ["zuerst", "weg", "bleibt"] {
             std::fs::write(dir.join(name), "x").unwrap();
         }
-        let tree = crate::scan::scan(&text(&dir), false, &Default::default()).unwrap().0;
+        let tree = scan(&dir, false, &Default::default()).unwrap().tree;
         let seen = |name: &str| Seen::new(&tree, (1..4).find(|&i| tree.name(i) == name).unwrap());
         let stay: Arc<[Seen]> = [seen("bleibt")].into();
-        let mut large = going(2, &dir.join("weg"));
+        let mut large = going(&dir.join("weg"));
         large.copies = (0..10_000).map(|_| (seen("weg"), stay.clone())).collect();
         let (told, first) = mpsc::channel();
-        let list = vec![going(1, &dir.join("zuerst")), large];
-        let job = work(text(&dir), led_to(&dir), list, true, move || _ = told.send(()));
+        let list = vec![going(&dir.join("zuerst")), large];
+        let job = work(dir.clone(), led_to(&dir), list, true, move || _ = told.send(()));
         first.recv().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
         job.stop.store(true, Relaxed);

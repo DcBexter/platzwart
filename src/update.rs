@@ -1,7 +1,7 @@
 //! Updates and the window about the program come from rust-bausteine. Here is what this program tells it. The window
 //! and the program for the terminal each update the other with them when it lies beside them.
 
-use crate::text::german;
+use rust_bausteine::space::text::german;
 use rust_bausteine::update::{Program, Settings, TEXTS};
 
 const ABOUT: &str = "Shows which files and folders take up the most space.";
