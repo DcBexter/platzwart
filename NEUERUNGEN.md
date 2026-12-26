@@ -1,3 +1,15 @@
+## Neu in 0.18.1
+
+- Kleine Verbesserungen im Hintergrund
+
+## New in 0.18.1
+
+- Small improvements behind the scenes
+
+## Für Entwickler
+
+- rust-bausteine v0.4.15.
+
 ## Neu in 0.18.0
 
 - **Updates über das Setup:** Wurde Platzwart in Windows mit dem Setup installiert, bringt ein Update jetzt alles mit, auch den Eintrag im Menü des Explorers, und in den Windows-Einstellungen steht die richtige Version. Ihre Antworten von der ersten Installation gelten weiter. Gefragt wird nur, wenn eine Option neu dazukommt. Das gilt ab dem Update nach diesem.
