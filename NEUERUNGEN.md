@@ -1,3 +1,35 @@
+## Neu in 0.19.0
+
+- **Aufgeräumtes Fenster:** Oben stehen nur noch Laufwerke, Neu einlesen und Rückgängig. Was mit der Auswahl geht, steht unten bei der Auswahl. So bleibt mehr Platz für Listen und Kachelkarte.
+- **Mehr im Terminal:** `o` öffnet eine Datei oder einen Ordner, `e` zeigt sie im Dateimanager, `c` kopiert den Pfad, und mit `g` lässt sich bei den Laufwerken ein Ordner eintippen.
+- **Dateien aus der Cloud:** Liegt etwas in OneDrive oder einer anderen Cloud, steht das dabei, und beim Löschen kommt ein Hinweis, dass es dort überall verschwindet.
+- **Gesperrte Ordner in Linux:** Verrät ein Ordner nur die Namen seiner Dateien, gilt er selbst als nicht lesbar. Bisher zählte jede Datei darin als eigener Ordner.
+- **Duplikate gezielter suchen:** Die Suche lässt sich auf den gewählten Ordner beschränken, und die Funde lassen sich nach jeder Spalte sortieren.
+- **Duplikate schneller markieren:** Im Fenster gibt es dafür ein Menü: alle bis auf die neueste oder die älteste, oder alle in einem bestimmten Ordner. Von jeder Datei bleibt eine übrig. Darüber steht, wie viele Dateien zu viel sind.
+- **Gesperrte Ordner:** Die Ansicht sagt, wie viele Ordner sich nicht lesen ließen.
+- **Löschfrage im Terminal:** Ein Ja zählt erst, wenn die ganze Frage zu sehen war. Ist das Terminal dafür zu klein, steht das da.
+- **Netzlaufwerke:** Antwortet eines nicht, bleibt das Programm beim Einlesen trotzdem bedienbar.
+- Wird beim Löschen inzwischen bekannt, dass von weiteren Duplikaten keines übrig bliebe, kommt die Frage noch einmal.
+
+## New in 0.19.0
+
+- **Tidier window:** At the top there are only the drives, reading again and undo. What you can do with the selection is at the bottom beside it. That leaves more room for the lists and the tile map.
+- **More in the terminal:** `o` opens a file or folder, `e` shows it in the file manager, `c` copies the path, and `g` at the drives lets you type a folder.
+- **Files in a cloud:** What is kept in OneDrive or another cloud says so, and before deleting you are told that it disappears everywhere.
+- **Locked folders on Linux:** If a folder only tells the names of its files, the folder itself counts as not readable. So far every file in it counted as a folder of its own.
+- **Look for duplicates where it matters:** The search can be limited to the chosen folder, and what it finds can be sorted by every column.
+- **Mark duplicates faster:** The window has a menu for it: all but the newest or the oldest, or all in a certain folder. One of each file stays. Above the list you see how many files are superfluous.
+- **Locked folders:** The view says how many folders could not be read.
+- **Question before deleting in the terminal:** A yes only counts once the whole question was on the screen. If the terminal is too small for that, it says so.
+- **Network drives:** If one does not answer, the program still reacts while reading it.
+- If it turns out in the meantime that none would be left of further duplicates, the question comes once more.
+
+## Für Entwickler
+
+- Einlesen, Listen, Kachelkarte und Duplikate kommen aus `space`, `space-window` und `space-terminal` von rust-bausteine. Hier bleiben Löschen, Menüs, Updates und die Ausgabe als Liste.
+- `--show dups` sucht für `--screenshot` auch gleich nach Duplikaten.
+- In den Papierkorb geht immer nur eines nach dem anderen. Wo es noch keinen gibt, legten ihn sonst zwei Tests zugleich an.
+
 ## Neu in 0.18.1
 
 - Kleine Verbesserungen im Hintergrund
