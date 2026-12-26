@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 /// Says for each of these entries why it must stay, or `None` when it may go.
 pub fn stays(tree: &Tree, ids: &[u32]) -> Vec<Option<String>> {
@@ -398,6 +398,9 @@ fn remove(path: &Path) -> Result<(), Error> {
 }
 
 fn recycle(path: &Path) -> Result<(), Error> {
+    // where there is no recycle bin yet, two at once both want to make it, and Windows refuses one of them
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     // without this, Windows takes `folder.` on the way for `folder`, and what lies there would go
     trash::delete(long_path(path)).map_err(kept)
 }
