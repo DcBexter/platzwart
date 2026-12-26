@@ -435,7 +435,8 @@ pub mod tests {
         let until = |app: &mut App, done: &dyn Fn(&App) -> bool| {
             let since = std::time::Instant::now();
             while !done(app) {
-                assert!(since.elapsed().as_secs() < 20);
+                // a full recycle bin takes seconds to look through
+                assert!(since.elapsed().as_secs() < 60);
                 std::thread::sleep(Duration::from_millis(5));
                 frame(app, vec![]);
             }
