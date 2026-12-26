@@ -13,12 +13,11 @@ default-run = "platzwart"
 doctest = false
 
 [dependencies]
-blake3 = "1.8"
+base64 = "0.23"
 eframe = { version = "0.38.1", default-features = false }
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.15", features = ["look", "settings", "update", "window"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.17", features = ["look", "settings", "space", "space-terminal", "space-window", "update", "window"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
-rayon = "1.12"
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,24 +25,13 @@ trash = "5.4.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
-    "Wdk_Foundation",
-    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Globalization",
-    "Win32_Security",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_Ioctl",
     "Win32_System_LibraryLoader",
-    "Win32_System_Registry",
     "Win32_System_Threading",
-    "Win32_System_Time",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(not(windows))'.dependencies]
-libc = "0.2"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.34"

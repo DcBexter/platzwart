@@ -13,19 +13,15 @@ pub struct Settings {
     pub language: String,
     /// "", "dark" or "light"
     pub theme: String,
-    pub types: bool,
-    pub map: bool,
-    pub names: bool,
-    pub free: bool,
+    /// what is switched in the lists
+    #[serde(flatten)]
+    pub view: rust_bausteine::space_window::Settings,
     /// ask Windows for administrator rights before reading a whole NTFS drive
     pub ask_admin: bool,
-    pub ask_bin: bool,
     /// the same as `update.off`, for the terminal and for versions before 0.4.0
     pub no_update_look: bool,
     #[serde(flatten)]
     pub update: rust_bausteine::update::Settings,
-    /// smaller files are left out of the search for duplicates
-    pub dup_least: u64,
 }
 
 impl Default for Settings {
@@ -33,15 +29,10 @@ impl Default for Settings {
         Settings {
             language: String::new(),
             theme: String::new(),
-            types: true,
-            map: true,
-            names: true,
-            free: false,
+            view: Default::default(),
             ask_admin: true,
-            ask_bin: true,
             no_update_look: false,
             update: Default::default(),
-            dup_least: 1 << 20,
         }
     }
 }
@@ -100,8 +91,22 @@ mod tests {
     fn what_is_missing_keeps_its_default() {
         // such a file is what the terminal writes when there was none
         let set: Settings = serde_json::from_str(r#"{"no_update_look": true, "of a later version": [1]}"#).unwrap();
-        assert!(set.no_update_look && set.ask_bin && set.map && !set.update.off);
-        assert_eq!(set.dup_least, 1 << 20);
+        assert!(set.no_update_look && set.ask_admin && !set.update.off);
+        assert_eq!(set.view, Default::default());
+    }
+
+    /// What an earlier version has written means the same.
+    #[test]
+    fn all_in_one_file() {
+        let old = r#"{"language":"en","theme":"dark","types":false,"map":true,"names":false,"free":true,"ask_admin":false,
+            "ask_bin":false,"no_update_look":true,"update_off":true,"update_last":7,"update_found":"","update_notes":"","dup_least":5}"#;
+        let set: Settings = serde_json::from_str(old).unwrap();
+        let view = &set.view;
+        assert_eq!((view.types, view.map, view.names, view.free, view.ask_bin), (false, true, false, true, false));
+        assert!(view.dup_least == 5 && !set.ask_admin && set.update.last == 7 && set.theme == "dark");
+        let (before, now): (serde_json::Value, _) =
+            (serde_json::from_str(old).unwrap(), serde_json::to_value(&set).unwrap());
+        assert!(before.as_object().unwrap().iter().all(|(key, value)| now[key] == *value), "{now}");
     }
 
     #[test]

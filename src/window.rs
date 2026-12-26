@@ -1,32 +1,34 @@
 //! Starts the window.
 
-use crate::{app, look, scan, sys, treemap};
+use crate::{app, sys};
 use eframe::egui;
+use rust_bausteine::space::text::t;
+use rust_bausteine::space::{map, scan};
 use std::path::PathBuf;
+use std::time::Instant;
 
 /// Reads a drive or folder without a window and writes what it found, and how fast, into a file.
 fn measure(path: &str, file: &str) -> std::io::Result<()> {
-    let since = std::time::Instant::now();
-    let p = scan::Progress::default();
-    let text = match scan::scan(path, sys::is_admin(), &p) {
-        Ok((t, way)) => {
-            let took = since.elapsed().as_millis();
-            let n = t.node(t.root);
-            let look = treemap::Look {
-                colors: &[],
+    let since = Instant::now();
+    let text = match scan::scan(&scan::tidy(path), scan::is_admin(), &Default::default()) {
+        Ok(found) => {
+            let (took, tree) = (since.elapsed().as_millis(), found.tree);
+            let n = tree.node(tree.root);
+            let look = map::Look {
+                colors: vec![Default::default(); tree.exts.len()],
                 only: None,
                 head: 16.0,
                 back: Default::default(),
                 frame: Default::default(),
                 free: 0,
             };
-            let since = std::time::Instant::now();
-            treemap::draw(&t, t.root, 1900, 600, &look);
+            let since = Instant::now();
+            map::draw(&tree, tree.root, [1900, 600], &look);
             let map = since.elapsed().as_millis();
-            format!(
-                "{path} {way:?} {took} ms, map {map} ms, files {} folders {} size {} allocated {}\n",
-                n.files, n.dirs, n.size, n.alloc
-            )
+            let way = if found.by_table { "Table" } else { "Folders" };
+            let sums = format!("files {} folders {} size {} allocated {}", n.files, n.dirs, n.size, n.alloc);
+            let why = found.note.map(|why| format!(" ({why})")).unwrap_or_default();
+            format!("{path} {way}{why} {took} ms, map {map} ms, {sums}\n")
         }
         Err(e) => format!("{path} {e}\n"),
     };
@@ -89,7 +91,7 @@ pub fn main() -> eframe::Result {
     }
     let show = after("--show");
     // the settings say it too, but only once there is a window
-    look::set_german(sys::german());
+    crate::set_german(sys::german());
     let app: eframe::AppCreator = Box::new(move |cc| {
         rust_bausteine::look::set_up(&cc.egui_ctx, rust_bausteine::look::Density::Normal);
         let app = app::App::new(&cc.egui_ctx, path, shot, show);
@@ -101,7 +103,7 @@ pub fn main() -> eframe::Result {
         // without a console the error would stay unseen
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title(look::t("Platzwart startet nicht", "Platzwart does not start"))
+            .set_title(t("Platzwart startet nicht", "Platzwart does not start"))
             .set_description(e.to_string())
             .show();
     }

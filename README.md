@@ -65,6 +65,7 @@ platzwart update        # neueste Version installieren
 - Gesperrte Ordner liest sie in Windows nur in einem Terminal, das als Administrator läuft. Selbst danach fragen kann sie nicht.
 - **Duplikate** zeigt die Taste `u`. `a` markiert alle bis auf die neueste Datei, die Leertaste einzelne.
 - **Löschen:** Entf verschiebt in den Papierkorb, Umschalt+Entf löscht endgültig. Beides fragt vorher nach. Kommt die Umschalttaste im Terminal nicht an, geht auch ein großes `D`.
+- **Öffnen:** `o` öffnet eine Datei, `e` zeigt sie im Dateimanager, `c` kopiert ihren Pfad. Bei den Laufwerken lässt sich mit `g` ein Ordner eintippen.
 - **Alle Tasten** zeigt `?`. Dort lässt sich auch die Suche nach Updates abschalten, sofort suchen und installieren.
 - Die Kachelkarte gibt es nur im Fenster.
 - Gibt es eine neue Version, sagt sie Bescheid. Ein Update erneuert immer beide Programme, wenn sie im selben Ordner liegen, egal von welchem es ausgeht.
@@ -82,8 +83,8 @@ platzwart update        # neueste Version installieren
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="packaging/bildschirm.png" alt="Ordnerliste, Dateitypen und bunte Kachelkarte eines Ordners mit 85 GB"><br><b>Kachelkarte</b><br>Große Brocken fallen sofort auf, auch wenn sie tief in Unterordnern stecken.</td>
-<td width="50%" align="center"><img src="packaging/duplikate.png" alt="Gefundene Duplikate in Gruppen, alle bis auf die neueste Datei sind markiert"><br><b>Duplikate</b><br>Zeigt, was doppelt da ist und wie viel Platz es zurückbringt. Ein Klick markiert alles bis auf die neueste Datei.</td>
+<td width="50%" align="center"><img src="packaging/bildschirm.png" alt="Ordnerliste, Dateitypen und bunte Kachelkarte eines Ordners mit 84 GB"><br><b>Kachelkarte</b><br>Große Brocken fallen sofort auf, auch wenn sie tief in Unterordnern stecken.</td>
+<td width="50%" align="center"><img src="packaging/duplikate.png" alt="Gefundene Duplikate in Gruppen, mit Ordner, Größe und Datum jeder Datei"><br><b>Duplikate</b><br>Zeigt, was doppelt da ist und wie viel Platz es zurückbringt. Zwei Klicks markieren alles bis auf die neueste Datei.</td>
 </tr>
 <tr>
 <td colspan="2" align="center"><img src="packaging/terminal.png" alt="Ordner eines Verzeichnisses mit 86 GB im Terminal, nach Größe sortiert und mit Balken"><br><b>Terminal</b><br>Dieselbe Übersicht ohne Fenster, mit den Pfeiltasten durch alle Ordner, auch über SSH.</td>

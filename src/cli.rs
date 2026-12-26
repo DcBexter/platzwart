@@ -3,29 +3,19 @@
 mod tui;
 
 use crate::settings::{self, Settings};
-use crate::text::{self, bytes, count, decimal, files, percent, reason, t};
-use crate::tree::{DENIED, JUNCTION, Tree};
 use crate::update::{self, TERMINAL};
-use crate::{dups, is_set, scan, sys};
-use rayon::prelude::*;
+use crate::{is_set, sys};
+use rust_bausteine::space::search::{self, Order, Query};
+use rust_bausteine::space::text::{bytes, count, decimal, files, harmless, percent, reason, t};
+use rust_bausteine::space::tree::Tree;
+use rust_bausteine::space::{dups, scan};
+use rust_bausteine::space_terminal::{Show, bar, entry_name, folder_of};
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-/// Which list is shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum Show {
-    #[default]
-    Folders,
-    /// the largest files of all folders
-    Files,
-    /// files with the same content
-    Dups,
-}
 
 #[derive(Debug, PartialEq)]
 struct Args {
@@ -122,59 +112,8 @@ In the view the key ? shows all keys and switches off looking for updates,\nso d
     )
 }
 
-/// Names may hold anything, also what a terminal takes as a command or what turns the direction of writing.
-fn harmless(name: &str) -> String {
-    let bad = |c: char| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    name.chars().map(|c| if bad(c) { '\u{FFFD}' } else { c }).collect()
-}
-
-/// The filled and the empty part of a bar.
-fn bar(part: f64, width: usize) -> (String, String) {
-    let eighths = (part.clamp(0.0, 1.0) * width as f64 * 8.0).round() as usize;
-    let mut full = "█".repeat(eighths / 8);
-    full += ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"][eighths % 8];
-    (full, "░".repeat(width - eighths.div_ceil(8)))
-}
-
 fn part(n: u64, of: u64) -> f64 {
     n as f64 / of.max(1) as f64
-}
-
-/// The name as it stands in a list: folders end with the sign for it.
-fn entry_name(tree: &Tree, id: u32) -> String {
-    let n = tree.node(id);
-    let mut s = harmless(&tree.name(id));
-    if n.is_dir() && !s.ends_with(std::path::MAIN_SEPARATOR) {
-        s.push(std::path::MAIN_SEPARATOR);
-    }
-    if n.is(JUNCTION) {
-        s += " →";
-    }
-    if n.is(DENIED) {
-        s += t(" (kein Zugriff)", " (no access)");
-    }
-    s
-}
-
-/// Where an entry lies, seen from the root.
-fn folder_of(tree: &Tree, id: u32) -> String {
-    let path = tree.path_of(id);
-    let inside = path.strip_prefix(&tree.path).unwrap_or(&path).parent().unwrap_or(Path::new(""));
-    harmless(&inside.display().to_string())
-}
-
-/// The largest files whose names fit, how many fit in all, and what these take up.
-fn largest(tree: &Tree, query: &str, most: usize) -> (Vec<u32>, usize, u64) {
-    let q = text::Query::new(query);
-    let mut ids: Vec<u32> = tree.files().filter(|&i| q.fits(tree.name_bytes(i))).collect();
-    let (found, alloc) = (ids.len(), ids.par_iter().map(|&i| tree.node(i).alloc).sum());
-    let key = |&i: &u32| (Reverse((tree.node(i).alloc, tree.node(i).size)), i);
-    if found > most {
-        ids.select_nth_unstable_by_key(most, key);
-        ids.truncate(most);
-    }
-    ids.par_sort_unstable_by_key(key);
-    (ids, found, alloc)
 }
 
 /// "620.000 Dateien · 930,0 GB · 2,2 s"
@@ -325,7 +264,7 @@ impl<W: Write> Out<W> {
             let used = d.total.saturating_sub(d.free);
             let part = part(used, d.total);
             let more = format!("{} {}  {}", bytes(d.free), t("frei", "free"), harmless(&d.label));
-            let name = self.paint("1", &harmless(&d.path));
+            let name = self.paint("1", &harmless(&d.path.display().to_string()));
             self.row(&bytes(used), part, if part > 0.9 { "31" } else { "36" }, &name, more.trim_end())?;
         }
         Ok(())
@@ -333,19 +272,20 @@ impl<W: Write> Out<W> {
 
     fn tree(&mut self, tree: &Tree, took: Duration, by_file: bool, most: usize) -> io::Result<()> {
         let root = tree.node(tree.root);
-        let (head, sum) = (self.paint("1", &harmless(&tree.path)), summary(tree, tree.root, took));
+        let (head, sum) =
+            (self.paint("1", &harmless(&tree.path.display().to_string())), summary(tree, tree.root, took));
         writeln!(self.to, "{head}  {}\n", self.paint("2", &sum))?;
         let (ids, all) = if by_file {
-            let (ids, found, _) = largest(tree, "", most);
-            (ids, found)
+            let hits = search::files(tree, &Query::new(""), None, Order::default(), most);
+            (hits.ids, hits.found)
         } else {
             let kids = tree.kids(tree.root);
             (kids[..kids.len().min(most)].to_vec(), kids.len())
         };
         for &i in &ids {
             let n = tree.node(i);
-            let name = entry_name(tree, i);
-            let name = if n.is_dir() { self.paint("1;34", &name) } else { name };
+            let (name, signs) = entry_name(tree, i);
+            let name = if n.is_dir() { self.paint("1;34", &(name + &signs)) } else { name + &signs };
             let folder = if by_file { folder_of(tree, i) } else { String::new() };
             self.row(&bytes(n.alloc), part(n.alloc, root.alloc), "36", &name, &folder)?;
         }
@@ -359,7 +299,8 @@ impl<W: Write> Out<W> {
 
     /// Groups of the same files, each with what deleting all but one would bring.
     fn dups(&mut self, tree: &Tree, took: Duration, groups: &[dups::Group], most: usize) -> io::Result<()> {
-        let (head, sum) = (self.paint("1", &harmless(&tree.path)), summary(tree, tree.root, took));
+        let (head, sum) =
+            (self.paint("1", &harmless(&tree.path.display().to_string())), summary(tree, tree.root, took));
         writeln!(self.to, "{head}  {}\n", self.paint("2", &sum))?;
         if groups.is_empty() {
             writeln!(self.to, "{}", t("Keine Duplikate gefunden.", "No duplicates found."))?;
@@ -383,7 +324,7 @@ impl<W: Write> Out<W> {
 
 /// What the list leaves out. `least`: smaller files were not compared.
 fn left_out(tree: &Tree, least: Option<u64>) -> Vec<String> {
-    let denied = tree.nodes.iter().filter(|n| n.is(DENIED)).count();
+    let denied = tree.denied();
     let denied = (denied > 0).then(|| {
         let folders = if denied == 1 { t("Ordner", "folder") } else { t("Ordner", "folders") };
         let missing = t(
@@ -426,7 +367,7 @@ fn compared(p: &dups::Progress) -> String {
     format!("{} {} {}", bytes(p.read.load(Relaxed)), t("von", "of"), bytes(p.total.load(Relaxed)))
 }
 
-fn list(args: Args, window: &Settings) -> Result<(), String> {
+fn list(path: Option<PathBuf>, args: &Args, window: &Settings) -> Result<(), String> {
     // Windows must be told that colours will come
     #[cfg(windows)]
     let ansi = ratatui::crossterm::ansi_support::supports_ansi();
@@ -435,22 +376,22 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
     let bars = io::stdout().is_terminal();
     let colors = bars && ansi && !is_set("NO_COLOR");
     let mut out = Out { to: io::BufWriter::new(io::stdout().lock()), colors, bars };
-    let done = match args.path {
+    let done = match path {
         // the last list has all that answered
         None => out.drives(&scan::drives(&[], || {}).iter().last().unwrap_or_default()).and_then(|()| out.to.flush()),
         Some(path) => {
-            let s = scan::start(path, None, || {});
+            let s = scan::start(path, true, || {});
             let (read, took) = wait(&s.rx, || so_far(&s.p))?;
-            let tree = Arc::new(read.map_err(|e| format!("{}: {e}", harmless(&s.path)))?.0);
+            let tree = Arc::new(read.map_err(|e| format!("{}: {e}", harmless(&s.path.display().to_string())))?.tree);
             let done = if args.show == Show::Dups {
-                let d = dups::start(tree.clone(), tree.root, window.dup_least, || {});
+                let d = dups::start(tree.clone(), window.view.dup_least, || {});
                 out.dups(&tree, took, &wait(&d.rx, || compared(&d.p))?, args.most)
             } else {
                 out.tree(&tree, took, args.show == Show::Files, args.most)
             };
             if done.is_ok() {
                 // not among what other programs read
-                let least = (args.show == Show::Dups).then_some(window.dup_least);
+                let least = (args.show == Show::Dups).then_some(window.view.dup_least);
                 left_out(&tree, least).iter().for_each(|line| eprintln!("{line}"));
             }
             // millions of entries need not be put away one by one when the program ends anyway
@@ -465,30 +406,30 @@ fn list(args: Args, window: &Settings) -> Result<(), String> {
     }
 }
 
-fn run(mut args: Args, window: &Settings) -> Result<(), String> {
-    if let Some(p) = &mut args.path {
-        *p = sys::tidy(p);
-        if p.is_empty() {
-            return Err(t("Der Pfad ist leer.", "The path is empty.").into());
-        }
-        let no = match Path::new(p).metadata() {
+fn run(args: Args, window: &Settings) -> Result<(), String> {
+    if args.path.as_ref().is_some_and(|p| p.trim().is_empty()) {
+        return Err(t("Der Pfad ist leer.", "The path is empty.").into());
+    }
+    let path = args.path.as_deref().map(scan::tidy);
+    if let Some(p) = &path {
+        let no = match p.metadata() {
             Ok(m) if m.is_dir() => None,
             Ok(_) => Some(io::ErrorKind::NotADirectory.into()),
             Err(e) => Some(e),
         };
         if let Some(e) = no {
-            return Err(format!("{}: {}", harmless(p), reason(&e)));
+            return Err(format!("{}: {}", harmless(&p.display().to_string()), reason(&e)));
         }
     }
     let person = io::stdout().is_terminal() && io::stderr().is_terminal();
     let mut news = if person { News::look(window) } else { News::default() };
     if args.list {
-        list(args, window)?;
+        list(path, &args, window)?;
         // the list is there already, and this happens every six hours at most
         news.wait(Duration::from_secs(2));
     } else {
         let install;
-        (news, install) = tui::run(args.path, args.show, news, window).map_err(|e| e.to_string())?;
+        (news, install) = tui::run(path, args.show, news, window).map_err(|e| e.to_string())?;
         if install {
             return install_newest();
         }
@@ -507,7 +448,7 @@ pub fn main() {
     #[cfg(windows)]
     sys::only_system_libraries();
     let (window, read) = settings::read(&settings::file());
-    text::set_german(window.is_german());
+    crate::set_german(window.is_german());
     let only_list = !io::stdout().is_terminal() || !io::stdin().is_terminal();
     let asked = parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into()), only_list);
     // an update asks the new version for this; until it has answered, the one before is still needed
@@ -537,7 +478,23 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::tests::{TOP, sample};
+    use rust_bausteine::space::tree::{Builder, DENIED, Kind};
+
+    const TOP: &str = if cfg!(windows) { "C:\\" } else { "/" };
+
+    /// `denied`: folders that cannot be read.
+    fn sample(denied: &[&str]) -> Tree {
+        let mut b = Builder::new(TOP);
+        let a = b.add(0, "a", Kind::Folder, 0);
+        b.add(0, "b.bin", Kind::File(20), 0);
+        b.add(a, "x.TXT", Kind::File(10), 0);
+        let below = b.add(a, "sub", Kind::Folder, 0);
+        b.add(below, "y.txt", Kind::File(5), 0);
+        for (id, _) in [(a, "a"), (below, "sub")].iter().filter(|(_, name)| denied.contains(name)) {
+            b.flag(*id, DENIED);
+        }
+        b.build()
+    }
 
     #[test]
     fn arguments() {
@@ -577,21 +534,20 @@ mod tests {
     }
 
     #[test]
-    fn bars_and_names() {
+    fn bars() {
         let whole = |p| {
             let (a, b) = bar(p, 4);
             a + &b
         };
         assert_eq!([whole(0.0), whole(0.5), whole(1.0), whole(7.0)], ["░░░░", "██░░", "████", "████"]);
         assert_eq!((whole(0.03125), whole(f64::NAN).chars().count()), ("▏░░░".into(), 4));
-        assert_eq!(harmless("a\x1b[2J\nü\u{202E}"), "a\u{FFFD}[2J\u{FFFD}ü\u{FFFD}");
     }
 
     #[test]
     fn the_list() {
         let show = |by_file, most, on| {
             let mut o = Out { to: Vec::new(), colors: on, bars: on };
-            o.tree(&sample(), Duration::from_millis(1234), by_file, most).unwrap();
+            o.tree(&sample(&[]), Duration::from_millis(1234), by_file, most).unwrap();
             String::from_utf8(o.to).unwrap()
         };
         let sign = std::path::MAIN_SEPARATOR;
@@ -604,23 +560,12 @@ mod tests {
 
     #[test]
     fn what_the_list_leaves_out_is_said() {
-        let mut t = sample();
+        let t = sample(&[]);
         assert!(left_out(&t, None).is_empty() && left_out(&t, Some(1)).is_empty());
         assert_eq!(left_out(&t, Some(1 << 20)), ["Dateien unter 1,0 MB wurden nicht verglichen."]);
-        t.nodes[1].flags |= DENIED;
-        t.nodes[4].flags |= DENIED;
-        assert_eq!(left_out(&t, None), ["2 Ordner nicht lesbar. Was darin liegt, fehlt in den Summen."]);
-    }
-
-    #[test]
-    fn largest_files() {
-        let t = sample();
-        let names = |q: &str, most| {
-            let (ids, found, alloc) = largest(&t, q, most);
-            (ids.iter().map(|&i| t.name(i).into_owned()).collect::<Vec<_>>().join(" "), found, alloc)
-        };
-        assert_eq!(names("", 2), ("b.bin x.TXT".into(), 3, 35));
-        assert_eq!(names("*.txt", 9), ("x.TXT y.txt".into(), 2, 15));
-        assert_eq!(names("fehlt", 9), (String::new(), 0, 0));
+        assert_eq!(
+            left_out(&sample(&["a", "sub"]), None),
+            ["2 Ordner nicht lesbar. Was darin liegt, fehlt in den Summen."]
+        );
     }
 }
