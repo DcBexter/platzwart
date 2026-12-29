@@ -1,3 +1,15 @@
+## Neu in 0.19.1
+
+- **Vorlesen unter Linux:** Eine ungewöhnliche Nachricht eines anderen Programms trennt nicht mehr die Verbindung zum Bildschirmvorleser.
+
+## New in 0.19.1
+
+- **Screen readers on Linux:** An unusual message from another program no longer cuts the connection to the screen reader.
+
+## Für Entwickler
+
+- `zbus` 5.19.1 gegen RUSTSEC-2026-0724.
+
 ## Neu in 0.19.0
 
 - **Aufgeräumtes Fenster:** Oben stehen nur noch Laufwerke, Neu einlesen und Rückgängig. Was mit der Auswahl geht, steht unten bei der Auswahl. So bleibt mehr Platz für Listen und Kachelkarte.
