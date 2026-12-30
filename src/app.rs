@@ -473,8 +473,10 @@ pub mod tests {
             let paths: Vec<PathBuf> = names.iter().map(|name| tree.path.join(name)).collect();
             app.view.session.ask(tree.find(&paths).into_iter().flatten().collect(), Way::ForGood);
             until(app, &|a| a.view.session.question().is_some());
-            let action = app.view.session.answer(true).unwrap();
-            app.act(&ctx, action);
+            // duplicates have to wait until the copies that stay were looked at, then the view brings the action
+            if let Some(action) = app.view.session.answer(true) {
+                app.act(&ctx, action);
+            }
         };
         // two alike, and the one that should stay changed since
         let root = app.view.session.tree().unwrap().root;

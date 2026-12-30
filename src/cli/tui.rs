@@ -5,12 +5,13 @@ use super::{News, not_loaded, save_no_update_look};
 use crate::settings::{self, Settings};
 use crate::update::{self, TERMINAL};
 use crate::{clean, is_set, sys};
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph, Wrap};
-use ratatui::{DefaultTerminal, Frame};
+use ratatui::{DefaultTerminal, Frame, Terminal};
 use rust_bausteine::space::Action;
 use rust_bausteine::space::scan;
 use rust_bausteine::space::text::{harmless, t};
@@ -88,12 +89,15 @@ impl Tui {
 
     fn go(mut self, term: &mut DefaultTerminal) -> io::Result<(News, bool)> {
         loop {
-            term.draw(|f| self.draw(f))?;
+            let acted = self.show_now(term)?;
             if self.quit && self.job.is_none() {
                 // millions of entries need not be put away one by one when the program ends anyway
                 let end = (std::mem::take(&mut self.news), self.install);
                 std::mem::forget(self);
                 return Ok(end);
+            }
+            if acted {
+                continue;
             }
             let tick = if self.is_waiting() { TICK } else { Duration::from_secs(3600) };
             if event::poll(tick)?
@@ -104,6 +108,13 @@ impl Tui {
             }
             self.collect();
         }
+    }
+
+    /// Draws, and does at once what the lists want then, `true` if there was anything: before duplicates go they look at the
+    /// copies that stay, and what they saw counts for a second only. Whoever leaves does not want it any more.
+    fn show_now<B: Backend>(&mut self, term: &mut Terminal<B>) -> Result<bool, B::Error> {
+        term.draw(|f| self.draw(f))?;
+        Ok(!self.quit && self.act_on_lists())
     }
 
     fn is_waiting(&self) -> bool {
@@ -154,9 +165,15 @@ impl Tui {
         if !self.view.key(k) {
             self.key_left(k.code);
         }
-        for action in self.view.actions() {
-            self.act(action);
-        }
+        self.act_on_lists();
+    }
+
+    /// What the lists want the program to do, and whether there was anything.
+    fn act_on_lists(&mut self) -> bool {
+        let actions = self.view.actions();
+        let any = !actions.is_empty();
+        actions.into_iter().for_each(|action| self.act(action));
+        any
     }
 
     /// A key the lists have no use for.
@@ -410,13 +427,13 @@ fn about_lines(licence: bool, off: bool, looking: bool, news: &News, note: &str,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::{Terminal, backend::TestBackend};
+    use ratatui::backend::TestBackend;
     use rust_bausteine::space::tree::Tree;
     use rust_bausteine::space::{Way, scan::Drive};
 
     fn picture_of(s: &mut Tui, width: u16, height: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
-        term.draw(|f| s.draw(f)).unwrap();
+        s.show_now(&mut term).unwrap();
         term.backend().to_string()
     }
 
