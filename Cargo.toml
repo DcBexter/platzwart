@@ -15,7 +15,7 @@ doctest = false
 [dependencies]
 base64 = "0.23"
 eframe = { version = "0.38.1", default-features = false }
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.17", features = ["look", "settings", "space", "space-terminal", "space-window", "update", "window"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.19", features = ["look", "settings", "space", "space-terminal", "space-window", "update", "window"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 rfd = "0.18"
